@@ -415,7 +415,7 @@ def layer_norm_backward(
     bias=None,
     output_mask=None,
 ):
-    logger.debug("GEMS LAYERNORM BACKWARD")
+    logger.debug("GEMS_METAX LAYERNORM_BACKWARD")
 
     grad_out = grad_out.contiguous()
     input = input.contiguous()

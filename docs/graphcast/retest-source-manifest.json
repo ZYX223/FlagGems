@@ -2490,7 +2490,7 @@
   "src/flag_gems/runtime/backend/_metax/ops/index_select_backward.py": "1247d5efc872367ef81add99915c9071ea423e8eeebc7723a41e149c08411b00",
   "src/flag_gems/runtime/backend/_metax/ops/isin.py": "ab29804014cbdc27f2bad75a3451b31be6e78acbda7611354849920abd753e2b",
   "src/flag_gems/runtime/backend/_metax/ops/kthvalue.py": "8c7971e9c01f5813a50324d0392f328de2a7a23b6763788c5248bbf142272f0a",
-  "src/flag_gems/runtime/backend/_metax/ops/layernorm.py": "018b54ee69ae40cffc97ad487536cf283e33ac3e0c7521cda60075dab26aa277",
+  "src/flag_gems/runtime/backend/_metax/ops/layernorm.py": "bf32556ad1e18e55ad05cf5ddf105d71c924cb30f25a8e7b8808281ba4f69a64",
   "src/flag_gems/runtime/backend/_metax/ops/lgamma_.py": "8d888853d07d532d72a00e2ebffe98685ac0240200d37f878c41f9a2d5cadb84",
   "src/flag_gems/runtime/backend/_metax/ops/linalg_matrix_exp.py": "684e89c9a9e3c6a63e5421c863bb2db49c9f1a2c016c96f62ed68ae417c00eb1",
   "src/flag_gems/runtime/backend/_metax/ops/linalg_matrix_power.py": "1770e2dc459d6c397f19befc04d3344ea2e6ba1010cc8ec6980186edf668e413",
