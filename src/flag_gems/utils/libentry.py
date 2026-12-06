@@ -859,6 +859,9 @@ class LibTuner(triton.runtime.Autotuner):
             meta: Optional low-level kernel keyword arguments. When omitted,
                 reuse the most recent metadata captured by :meth:`run`.
 
+        When ``FLAGGEMS_RETAIN_BENCHMARK_CONTEXT=0`` was set before kernel
+        execution, both ``args`` and ``meta`` must be supplied explicitly.
+
         Returns:
             Fresh timing samples in milliseconds and in ``quantiles`` order.
 
@@ -966,6 +969,13 @@ class LibTuner(triton.runtime.Autotuner):
         counters reset for every invocation. BenchmarkCache v2 uses the exact
         raw autotune key plus tensor dtypes and the scoped warmup/repetition
         protocol; ConfigCache continues to use the strategy-normalized key.
+
+        Set ``FLAGGEMS_RETAIN_BENCHMARK_CONTEXT=0`` before the first kernel call
+        to avoid retaining tensor arguments and their autograd graphs solely
+        for later implicit ``benchmark_config`` calls. The default retains the
+        existing implicit context API. This is a process-start policy: cached
+        LibEntry dispatch may bypass this method, so changing the variable at
+        runtime does not retroactively release contexts from earlier calls.
         """
         self.benchmark_success_count = 0
         self.benchmark_cache_hit_count = 0
@@ -988,8 +998,9 @@ class LibTuner(triton.runtime.Autotuner):
         exhaustive_collection = run_mode is LibTunerRunMode.EXHAUSTIVE_COLLECTION
         if hasattr(self, "seen_tuned_metas"):
             self.seen_tuned_metas = {}  # flagtree aabs: deduplicate tuned meta
-        self._last_benchmark_args = tuple(args)
-        self._last_benchmark_meta = dict(kwargs)
+        retain_context = os.getenv("FLAGGEMS_RETAIN_BENCHMARK_CONTEXT", "1") != "0"
+        self._last_benchmark_args = tuple(args) if retain_context else None
+        self._last_benchmark_meta = dict(kwargs) if retain_context else None
         # `arg_names` corresponds to the arguments of the `JITFunction`'s signature,
         # so please make sure the orders of `arg_names` and `args` match.
         self.nargs = dict(zip(self.arg_names, args))

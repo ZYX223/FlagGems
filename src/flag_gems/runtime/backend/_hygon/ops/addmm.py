@@ -9,6 +9,7 @@ from flag_gems import runtime
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import broadcastable_to, libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
+from flag_gems.utils.matmul_precision import float32_dot_precision, matmul_dot
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +96,7 @@ def addmm_kernel(
     EVEN_K: tl.constexpr = False,
     ALLOW_TF32: tl.constexpr = False,
     IS_FP64: tl.constexpr = False,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     pid = ext.program_id(0)
     num_pid_m = tl.cdiv(M, BLOCK_SIZE_M)
@@ -151,7 +153,7 @@ def addmm_kernel(
         if IS_FP64:
             a = a.to(tl.float32)
             b = b.to(tl.float32)
-        accumulator += tl.dot(a, b, allow_tf32=ALLOW_TF32)
+        accumulator += matmul_dot(a, b, input_precision=FLOAT32_PRECISION)
         a_ptrs += BLOCK_SIZE_K
         b_ptrs += b_step
 
@@ -163,7 +165,7 @@ def addmm_kernel(
         if IS_FP64:
             a = a.to(tl.float32)
             b = b.to(tl.float32)
-        accumulator += tl.dot(a, b, allow_tf32=ALLOW_TF32)
+        accumulator += matmul_dot(a, b, input_precision=FLOAT32_PRECISION)
 
     if not ALPHA_ONE:
         accumulator *= alpha
@@ -268,6 +270,9 @@ def _launch_addmm(bias, mat1, mat2, out, *, beta=1, alpha=1):
             B_CONTIGUOUS=mat2.stride(0) == N and mat2.stride(1) == 1,
             ALLOW_TF32=_allow_tf32(mat1, mat2),
             IS_FP64=mat1.dtype == torch.float64,
+            FLOAT32_PRECISION=float32_dot_precision(
+                mat1.dtype, mat2.dtype, mat1.device.type
+            ),
         )
     return out
 

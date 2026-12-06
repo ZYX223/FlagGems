@@ -21,6 +21,7 @@ import triton.language as tl
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import libentry
 from flag_gems.utils import triton_lang_extension as ext
+from flag_gems.utils.matmul_precision import float32_dot_precision, matmul_dot
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,7 @@ def mm_kernel(
     BLOCK_K: tl.constexpr,
     GROUP_M: tl.constexpr,
     IS_FP64: tl.constexpr = False,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     pid = ext.program_id(0)
 
@@ -107,9 +109,13 @@ def mm_kernel(
             b = b.to(c_ptr.dtype.element_ty)
 
         if IS_FP64:
-            accumulator += tl.dot(a, b, out_dtype=tl.float64, allow_tf32=False)
+            accumulator += matmul_dot(
+                a, b, out_dtype=tl.float64, input_precision=FLOAT32_PRECISION
+            )
         else:
-            accumulator += tl.dot(a, b, out_dtype=tl.float32, allow_tf32=False)
+            accumulator += matmul_dot(
+                a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION
+            )
 
     # --------------------------
     # loop peel
@@ -143,9 +149,13 @@ def mm_kernel(
         b = b.to(c_ptr.dtype.element_ty)
 
     if IS_FP64:
-        accumulator += tl.dot(a, b, out_dtype=tl.float64, allow_tf32=False)
+        accumulator += matmul_dot(
+            a, b, out_dtype=tl.float64, input_precision=FLOAT32_PRECISION
+        )
     else:
-        accumulator += tl.dot(a, b, out_dtype=tl.float32, allow_tf32=False)
+        accumulator += matmul_dot(
+            a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION
+        )
 
     # cast to output dtype
     accumulator = accumulator.to(c_ptr.dtype.element_ty)
@@ -221,6 +231,7 @@ def mm(a, b):
             num_warps=4,
             num_ldmatrixes=0,
             IS_FP64=a.dtype == torch.float64,
+            FLOAT32_PRECISION=float32_dot_precision(a.dtype, b.dtype, a.device.type),
         )
     return c
 
@@ -264,5 +275,6 @@ def mm_out(a, b, *, out):
             num_warps=4,
             num_ldmatrixes=0,
             IS_FP64=a.dtype == torch.float64,
+            FLOAT32_PRECISION=float32_dot_precision(a.dtype, b.dtype, a.device.type),
         )
     return c

@@ -60,6 +60,7 @@ from .index import index
 from .index_add import index_add, index_add_
 from .index_copy_ import index_copy, index_copy_
 from .index_fill import index_fill, index_fill_
+from .index_put import _index_put_impl_
 from .index_select import index_select
 from .isin import isin
 from .layernorm import layer_norm, native_layer_norm
@@ -146,6 +147,7 @@ from .zeros import zeros
 from .zeros_like import zeros_like
 
 __all__ = [
+    "_index_put_impl_",
     "_unique2",
     "_upsample_bicubic2d_aa",
     "adaptive_max_pool3d",

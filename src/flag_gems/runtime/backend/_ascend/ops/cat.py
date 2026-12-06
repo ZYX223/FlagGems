@@ -70,6 +70,37 @@ def _cat_copy_strided_kernel(
     )
 
 
+@libentry()
+@triton.jit
+def _cat_copy_rectangular_kernel(
+    input_ptr,
+    output_ptr,
+    outer_size,
+    INPUT_SPAN: tl.constexpr,
+    OUTPUT_SPAN: tl.constexpr,
+    CAT_OFFSET: tl.constexpr,
+    BLOCK_ROWS: tl.constexpr,
+    BLOCK_COLS: tl.constexpr,
+):
+    # Expose contiguous row slices to the Ascend compiler. Flattened div/rem
+    # addressing otherwise lowers the output copy to per-element stores.
+    rows = tl.program_id(1).to(tl.int64) * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS)
+    cols = tl.program_id(0).to(tl.int64) * BLOCK_COLS + tl.arange(0, BLOCK_COLS)
+    mask = (rows[:, None] < outer_size) & (cols[None, :] < INPUT_SPAN)
+    input_offsets = rows[:, None] * INPUT_SPAN + cols[None, :]
+    output_offsets = rows[:, None] * OUTPUT_SPAN + CAT_OFFSET + cols[None, :]
+    values = tl.load(
+        input_ptr + input_offsets,
+        mask=mask,
+    )
+
+    tl.store(
+        output_ptr + output_offsets,
+        values,
+        mask=mask,
+    )
+
+
 def _prepare_cat_inputs(A, dim):
     if len(A) == 0:
         raise RuntimeError("torch.cat(): expected a non-empty list of Tensors")
@@ -154,6 +185,27 @@ def _cat_fill_triton(out, A, dim):
                     n_elements,
                     OUTPUT_OFFSET=output_offset,
                     BLOCK_SIZE=BLOCK_SIZE,
+                )
+
+            elif a.dtype == torch.float32 and out.dtype == torch.float32:
+                input_span = input_cat_size * inner_size
+                output_span = output_cat_size * inner_size
+                outer_size = n_elements // input_span
+                block_cols = min(4096, triton.next_power_of_2(input_span))
+                block_rows = max(1, 4096 // block_cols)
+                grid = (
+                    triton.cdiv(input_span, block_cols),
+                    triton.cdiv(outer_size, block_rows),
+                )
+                _cat_copy_rectangular_kernel[grid](
+                    a,
+                    out,
+                    outer_size,
+                    INPUT_SPAN=input_span,
+                    OUTPUT_SPAN=output_span,
+                    CAT_OFFSET=cat_offset * inner_size,
+                    BLOCK_ROWS=block_rows,
+                    BLOCK_COLS=block_cols,
                 )
 
             else:
