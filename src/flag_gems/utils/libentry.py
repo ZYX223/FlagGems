@@ -46,6 +46,7 @@ from typing import (
     overload,
 )
 
+import torch
 import triton
 
 try:
@@ -162,6 +163,14 @@ def _infer_tensor_dtypes(values: Iterable[Any]) -> Tuple[Any, ...]:
 
 def _descriptor_cache_key(arg):
     """Normalize descriptors for both positional and keyword dispatch keys."""
+    if isinstance(arg, torch.Tensor) or type(arg) in (
+        int,
+        float,
+        bool,
+        str,
+        type(None),
+    ):
+        return arg
     try:
         from triton.tools.tensor_descriptor import TensorDescriptor
     except ImportError:
@@ -175,6 +184,21 @@ def _descriptor_cache_key(arg):
         tuple(arg.block_shape),
         getattr(arg, "padding", None),
     )
+
+
+def _launch_option_key(value):
+    if isinstance(value, dict):
+        return tuple(
+            sorted((key, _launch_option_key(item)) for key, item in value.items())
+        )
+    if isinstance(value, (list, tuple)):
+        return tuple(_launch_option_key(item) for item in value)
+    try:
+        hash(value)
+    except TypeError:
+        # An opaque mutable option must never reuse a stale compiled binding.
+        return object()
+    return value
 
 
 class Cache(object):
@@ -859,6 +883,9 @@ class LibTuner(triton.runtime.Autotuner):
             meta: Optional low-level kernel keyword arguments. When omitted,
                 reuse the most recent metadata captured by :meth:`run`.
 
+        When ``FLAGGEMS_RETAIN_BENCHMARK_CONTEXT=0`` was set before kernel
+        execution, both ``args`` and ``meta`` must be supplied explicitly.
+
         Returns:
             Fresh timing samples in milliseconds and in ``quantiles`` order.
 
@@ -966,6 +993,13 @@ class LibTuner(triton.runtime.Autotuner):
         counters reset for every invocation. BenchmarkCache v2 uses the exact
         raw autotune key plus tensor dtypes and the scoped warmup/repetition
         protocol; ConfigCache continues to use the strategy-normalized key.
+
+        Set ``FLAGGEMS_RETAIN_BENCHMARK_CONTEXT=0`` before the first kernel call
+        to avoid retaining tensor arguments and their autograd graphs solely
+        for later implicit ``benchmark_config`` calls. The default retains the
+        existing implicit context API. This is a process-start policy: cached
+        LibEntry dispatch may bypass this method, so changing the variable at
+        runtime does not retroactively release contexts from earlier calls.
         """
         self.benchmark_success_count = 0
         self.benchmark_cache_hit_count = 0
@@ -988,8 +1022,9 @@ class LibTuner(triton.runtime.Autotuner):
         exhaustive_collection = run_mode is LibTunerRunMode.EXHAUSTIVE_COLLECTION
         if hasattr(self, "seen_tuned_metas"):
             self.seen_tuned_metas = {}  # flagtree aabs: deduplicate tuned meta
-        self._last_benchmark_args = tuple(args)
-        self._last_benchmark_meta = dict(kwargs)
+        retain_context = os.getenv("FLAGGEMS_RETAIN_BENCHMARK_CONTEXT", "1") != "0"
+        self._last_benchmark_args = tuple(args) if retain_context else None
+        self._last_benchmark_meta = dict(kwargs) if retain_context else None
         # `arg_names` corresponds to the arguments of the `JITFunction`'s signature,
         # so please make sure the orders of `arg_names` and `args` match.
         self.nargs = dict(zip(self.arg_names, args))
@@ -1399,6 +1434,10 @@ class LibEntry(triton.KernelInterface):
         else:
             self.lock = multiprocessing.Lock()
         self.signature = fn.signature
+        self._parameter_names = tuple(self.signature.parameters)
+        self._parameter_name_set = frozenset(self._parameter_names)
+        self._specialize_positions = frozenset(self.specialize_indices)
+        self._unspecialized_positions = frozenset(self.do_not_specialize_indices)
 
     @staticmethod
     def _contains_flagtune_tuner(fn):
@@ -1479,12 +1518,12 @@ class LibEntry(triton.KernelInterface):
         dns_args = []  # do not specialize arguments
         const_args = []  # constexpr arguments
         k_args = OrderedDict()
-        param_names = list(self.signature.parameters.keys())
+        param_names = self._parameter_names
         for i, arg in enumerate(args):
-            if i in self.specialize_indices:
+            if i in self._specialize_positions:
                 k_args[param_names[i]] = arg
                 spec_args.append(arg)
-            elif i in self.do_not_specialize_indices:
+            elif i in self._unspecialized_positions:
                 k_args[param_names[i]] = arg
                 dns_args.append(arg)
             else:
@@ -1518,6 +1557,16 @@ class LibEntry(triton.KernelInterface):
 
         entry_key = self.key(spec_args, dns_args, const_args)
         device = torch_device_fn.current_device()
+        if device != "cpu" and runtime.device.vendor_name == "ascend":
+            # Backend code-generation options are part of the compiled identity.
+            launch_options = tuple(
+                sorted(
+                    (name, _launch_option_key(value))
+                    for name, value in kwargs.items()
+                    if name not in self._parameter_name_set and name != "grid"
+                )
+            )
+            entry_key += (("launch_options", launch_options),)
         # CPU has one device per process and `current_device()` returns the
         # string "cpu" (can't index into the int-keyed `kernel_cache` tuple).
         # This branch is CPU-generic — any future x86 / RISC-V CPU backend
@@ -1606,7 +1655,7 @@ class LibEntry(triton.KernelInterface):
         if major_version == 3 and 3 <= minor_version <= 6:
             all_args = []
             missing_keys = []
-            for key in list(self.signature.parameters.keys()):
+            for key in self._parameter_names:
                 if key in k_args:
                     all_args.append(k_args[key])
                 elif key in tune_constexprs:

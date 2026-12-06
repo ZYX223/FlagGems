@@ -18,6 +18,7 @@ import torch
 import triton
 import triton.language as tl
 
+from flag_gems.runtime import device as runtime_device
 from flag_gems.utils import pointwise_dynamic
 from flag_gems.utils.pointwise_dynamic import ComplexMode
 from flag_gems.utils.triton_lang_extension import div_rn, fmod, trunc
@@ -87,6 +88,11 @@ true_div_func_scalar_tensor.register_complex(
 
 def true_divide(A, B):
     logger.debug("GEMS TRUE_DIVIDE")
+    if runtime_device.name == "npu":
+        from flag_gems.runtime.backend._ascend.ops.broadcast_v14 import try_binary
+        result = try_binary(A, B, divide=True)
+        if result is not None:
+            return result
     if isinstance(A, torch.Tensor) and isinstance(B, torch.Tensor):
         return true_div_func(A, B)
     elif isinstance(A, torch.Tensor):

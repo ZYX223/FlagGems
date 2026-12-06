@@ -57,6 +57,11 @@ add_func_scalar_tensor.register_complex(
 
 def add(A, B, *, alpha=1):
     logger.debug("GEMS ADD")
+    if isinstance(A, torch.Tensor) and A.device.type == "npu":
+        from flag_gems.runtime.backend._ascend.ops import nonmatrix_v13 as fast
+
+        if fast.can_add(A, B, alpha):
+            return fast.optimized_add(A, B, alpha)
     A_is_complex = (isinstance(A, torch.Tensor) and A.is_complex()) or isinstance(
         A, complex
     )

@@ -40,6 +40,11 @@ def _select_tile_m(M, N, tile_n):
 
 def layer_norm(input, normalized_shape, weight=None, bias=None, eps=1e-5):
     logger.debug("GEMS_ASCEND LAYERNORM FORWARD")
+    from flag_gems.runtime.backend._ascend.ops import nonmatrix_v13 as fast
+
+    if fast.can_ln(input, normalized_shape, weight, bias):
+        y, mean, rstd = fast.optimized_ln(input, normalized_shape, weight, bias, eps)
+        return y, mean.view(-1), rstd.view(-1)
 
     N = math.prod(normalized_shape)
     M = input.numel() // N

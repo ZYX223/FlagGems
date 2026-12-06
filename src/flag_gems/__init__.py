@@ -1290,6 +1290,10 @@ _FULL_CONFIG = (
     ("zeros_like", zeros_like),
 )
 
+# Ascend-only factory entry; other backends keep their original registry.
+if vendor_name == "ascend":
+    _FULL_CONFIG += (("new_zeros", new_zeros),)
+
 # Cache mapping from function name -> list of _FULL_CONFIG entries for quick lookup
 FULL_CONFIG_BY_FUNC = {}
 for _item in _FULL_CONFIG:

@@ -585,9 +585,117 @@ def _launch_generic(a_t, b_t, output, out_shape, a_stride, b_stride, out_stride,
     return output
 
 
+@libentry()
+@triton.jit
+def _ascend_mul_rectangular_kernel(
+    a_ptr,
+    b_ptr,
+    out_ptr,
+    N_ROWS,
+    N_COLS: tl.constexpr,
+    A_ROW: tl.constexpr,
+    A_COL: tl.constexpr,
+    B_ROW: tl.constexpr,
+    B_COL: tl.constexpr,
+    BLOCK_ROWS: tl.constexpr,
+    BLOCK_COLS: tl.constexpr,
+):
+    # Keep contiguous columns explicit; flattened div/rem addresses cause
+    # the Ascend backend to lower these broadcast shapes to scalar accesses.
+    rows = tl.program_id(0).to(tl.int64) * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS)
+    cols = tl.arange(0, BLOCK_COLS).to(tl.int64)
+    row_mask = rows < N_ROWS
+    col_mask = cols < N_COLS
+    mask = row_mask[:, None] & col_mask[None, :]
+
+    if A_COL == 0:
+        if A_ROW == 0:
+            a = tl.load(a_ptr)
+        else:
+            a = tl.load(a_ptr + rows * A_ROW, mask=row_mask, other=0)[:, None]
+    elif A_ROW == 0:
+        a = tl.load(a_ptr + cols, mask=col_mask, other=0)[None, :]
+    else:
+        a = tl.load(
+            a_ptr + rows[:, None] * A_ROW + cols[None, :], mask=mask, other=0
+        )
+
+    if B_COL == 0:
+        if B_ROW == 0:
+            b = tl.load(b_ptr)
+        else:
+            b = tl.load(b_ptr + rows * B_ROW, mask=row_mask, other=0)[:, None]
+    elif B_ROW == 0:
+        b = tl.load(b_ptr + cols, mask=col_mask, other=0)[None, :]
+    else:
+        b = tl.load(
+            b_ptr + rows[:, None] * B_ROW + cols[None, :], mask=mask, other=0
+        )
+
+    tl.store(out_ptr + rows[:, None] * N_COLS + cols[None, :], a * b, mask=mask)
+
+
+def _can_use_ascend_mul_rectangular_layout(out_shape, a_stride, b_stride):
+    rank = len(out_shape)
+    if rank not in (2, 3) or (rank == 3 and out_shape[0] != 1):
+        return False
+    rows, cols = out_shape[-2:]
+    if not (0 < rows <= 16 * 65535 and 2 <= cols <= 128):
+        return False
+    for stride in (a_stride, b_stride):
+        if len(stride) != rank:
+            return False
+        row_stride, col_stride = stride[-2:]
+        if row_stride < 0 or col_stride not in (0, 1):
+            return False
+        if col_stride == 1 and 0 < row_stride < cols:
+            return False
+    return True
+
+
+def _can_use_ascend_mul_rectangular(a, b, out, out_shape, a_stride, b_stride):
+    # Check the original operands, before any promotion or device conversion.
+    # All explicit outputs, including mul_, retain the existing alias policy.
+    return (
+        _DEVICE_NAME == "npu"
+        and out is None
+        and isinstance(a, torch.Tensor)
+        and isinstance(b, torch.Tensor)
+        and a.device.type == "npu"
+        and a.device == b.device
+        and a.dtype == b.dtype == torch.float32
+        and _can_use_ascend_mul_rectangular_layout(out_shape, a_stride, b_stride)
+    )
+
+
+def _launch_ascend_mul_rectangular(a, b, output, out_shape, a_stride, b_stride):
+    rows, cols = out_shape[-2:]
+    with torch_device_fn.device(output.device):
+        _ascend_mul_rectangular_kernel[(triton.cdiv(rows, 16),)](
+            a,
+            b,
+            output,
+            rows,
+            N_COLS=cols,
+            A_ROW=a_stride[-2],
+            A_COL=a_stride[-1],
+            B_ROW=b_stride[-2],
+            B_COL=b_stride[-1],
+            BLOCK_ROWS=16,
+            BLOCK_COLS=triton.next_power_of_2(cols),
+        )
+    return output
+
+
 def mul_broadcast_func(a, b, out=None):
     if not (_is_tensor_or_number(a) and _is_tensor_or_number(b)):
         raise TypeError("mul expects tensor or scalar inputs")
+
+    if _DEVICE_NAME == "npu" and out is None:
+        from flag_gems.runtime.backend._ascend.ops.broadcast_v14 import try_binary
+        result = try_binary(a, b)
+        if result is not None:
+            return result
 
     device = _select_device(a, b)
     if device.type != _DEVICE_NAME:
@@ -620,12 +728,27 @@ def mul_broadcast_func(a, b, out=None):
     a_t = _as_tensor(a, device=device, dtype=dtype)
     b_t = _as_tensor(b, device=device, dtype=dtype)
     output = _real_output(a_t, b_t, out=out)
+    if _DEVICE_NAME == "npu" and out is not None and (
+        torch._C._is_alias_of(output, a_t) or torch._C._is_alias_of(output, b_t)
+    ):
+        # Preserve aliased inputs across tuning or repeated kernel launches.
+        # Compute this qualified broadcast into fresh storage before writeback.
+        from flag_gems.runtime.backend._ascend.ops.broadcast_v14 import try_binary
+        result = try_binary(a_t, b_t)
+        if result is not None:
+            from flag_gems.ops.copy import copy_
+            return copy_(output, result)
+
 
     if _can_use_contiguous_tensor_tensor(a_t, b_t, output):
         return _launch_contiguous_tensor_tensor(a_t, b_t, output, dtype)
 
     out_shape = tuple(output.shape)
     a_stride, b_stride, out_stride = _real_layout(out_shape, a_t, b_t, output)
+    if _can_use_ascend_mul_rectangular(a, b, out, out_shape, a_stride, b_stride):
+        return _launch_ascend_mul_rectangular(
+            a_t, b_t, output, out_shape, a_stride, b_stride
+        )
     if _can_use_2d_broadcast(out_shape):
         return _launch_2d_broadcast(
             a_t, b_t, output, out_shape, a_stride, b_stride, out_stride, dtype

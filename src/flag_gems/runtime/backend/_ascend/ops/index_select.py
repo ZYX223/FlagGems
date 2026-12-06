@@ -54,21 +54,69 @@ def index_select_kernel(
         tl.store(out + out_off, selected, mask=out_mask)
 
 
+@libentry()
+@triton.jit
+def index_select_rows_kernel(
+    inp, out, index, index_len, ROW_STRIDE: tl.constexpr,
+    ROWS_PER_PROGRAM: tl.constexpr,
+):
+    program = ext.program_id(axis=0).to(tl.int64)
+    features = tl.arange(0, 512).to(tl.int64)
+    for block in range(ROWS_PER_PROGRAM):
+        row = program * ROWS_PER_PROGRAM + block
+        active = row < index_len
+        # Tail pointers stay inside both allocations even if masked lowering
+        # materializes an address. Index validation precedes every launch.
+        safe_row = tl.where(active, row, 0)
+        node = tl.load(index + safe_row, mask=active, other=0).to(tl.int64)
+        values = tl.load(inp + node * ROW_STRIDE + features, mask=active, other=0.0)
+        tl.store(out + safe_row * 512 + features, values, mask=active)
+
+
 def index_select(inp, dim, index):
     logger.debug("GEMS_ASCEND INDEX_SELECT")
     assert dim >= -inp.ndim and dim < inp.ndim, "Invalid dim"
     assert index.ndim <= 1, "Index should have dimension 1 or 0"
-    assert ((i >= 0 and i < inp.size(dim)) for i in index), "Index out of range"
+    if index.dtype not in (torch.int32, torch.int64):
+        raise TypeError("index_select requires an int32 or int64 index")
+    if index.device != inp.device:
+        raise ValueError("index_select input and index must be on the same device")
 
     if index.ndim == 0:
         index = index.unsqueeze(0)
     dim = dim % inp.ndim
     inp_shape = list(inp.shape)
     index_len = index.numel()
+    N = inp_shape[dim]
+
+    # A generator assertion neither checks bounds nor avoids Tensor iteration.
+    # Reject invalid indices before the gather can form input addresses.
+    if index_len and ((index < 0) | (index >= N)).any().item():
+        raise IndexError("index_select index out of range")
+    if index_len == 0 or inp.numel() == 0:
+        out_shape = list(inp_shape)
+        out_shape[dim] = index_len
+        return torch.empty(out_shape, dtype=inp.dtype, device=inp.device)
+    index = index.contiguous()
+
+    # This experimental path covers the recorded GraphCast node-feature views.
+    if (
+        inp.dtype == torch.float32 and not inp.is_neg()
+        and inp.ndim == 3 and inp.shape[0] == 1 and dim == 1
+        and inp.shape[2] == 512 and inp.stride(2) == 1
+        and inp.stride(1) >= 512
+    ):
+        out = torch.empty((1, index_len, 512), dtype=inp.dtype, device=inp.device)
+        rows_per_program = triton.cdiv(index_len, 65535)
+        grid = (triton.cdiv(index_len, rows_per_program),)
+        index_select_rows_kernel[grid](
+            inp, out, index, index_len,
+            ROW_STRIDE=inp.stride(1), ROWS_PER_PROGRAM=rows_per_program,
+        )
+        return out
 
     # with dim_compress
     inp = dim_compress(inp, dim)
-    N = inp_shape[dim]
     M = inp.numel() // N
     out_shape = list(inp.shape)
     out_shape[inp.ndim - 1] = index_len

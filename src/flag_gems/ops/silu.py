@@ -49,6 +49,11 @@ def silu(self):
 
 def silu_backward(grad_output, self):
     logger.debug("GEMS SILU BACKWARD")
+    if self.device.type == "npu":
+        from flag_gems.runtime.backend._ascend.ops import nonmatrix_v13 as fast
+
+        if fast.can_silu_backward(grad_output, self):
+            return fast.optimized_silu_backward(grad_output, self)
     grad_input = silu_backward_kernel(self, grad_output)
     return grad_input
 

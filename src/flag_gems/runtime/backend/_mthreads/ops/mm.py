@@ -24,6 +24,7 @@ from flag_gems import runtime
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
+from flag_gems.utils.matmul_precision import float32_dot_precision
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +95,7 @@ def mm_kernel(
     BLOCK_K: tl.constexpr,
     GROUP_M: tl.constexpr,
     IS_FP64: tl.constexpr = False,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     # matrix multiplication
     pid = ext.program_id(0)
@@ -126,9 +128,9 @@ def mm_kernel(
             a = a.to(C.dtype.element_ty)
             b = b.to(C.dtype.element_ty)
         if IS_FP64:
-            acc += tl.dot(a, b, allow_tf32=False)
+            acc += tl.dot(a, b, input_precision=FLOAT32_PRECISION)
         else:
-            acc += tl.dot(a, b, out_dtype=tl.float32, allow_tf32=False)
+            acc += tl.dot(a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION)
 
     # loop peeling
     rk = (prev_multiple + tl.arange(0, BLOCK_K)).to(tl.int64)
@@ -143,9 +145,9 @@ def mm_kernel(
         a = a.to(C.dtype.element_ty)
         b = b.to(C.dtype.element_ty)
     if IS_FP64:
-        acc += tl.dot(a, b, allow_tf32=False)
+        acc += tl.dot(a, b, input_precision=FLOAT32_PRECISION)
     else:
-        acc += tl.dot(a, b, out_dtype=tl.float32, allow_tf32=False)
+        acc += tl.dot(a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION)
 
     acc = acc.to(C.dtype.element_ty)
     # rematerialize rm and rn to save registers
@@ -266,6 +268,7 @@ def mm_fma(a, b):
             dtype=str(a.dtype).split(".")[-1],
             GROUP_M=8,
             IS_FP64=a.dtype == torch.float64,
+            FLOAT32_PRECISION=float32_dot_precision(a.dtype, b.dtype, a.device.type),
         )
     return c
 
@@ -328,6 +331,7 @@ def mm_out(a, b, *, out):
             dtype=str(a.dtype).split(".")[-1],
             GROUP_M=8,
             IS_FP64=a.dtype == torch.float64,
+            FLOAT32_PRECISION=float32_dot_precision(a.dtype, b.dtype, a.device.type),
         )
     return c
 

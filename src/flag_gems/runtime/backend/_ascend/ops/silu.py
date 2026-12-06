@@ -43,6 +43,10 @@ def silu_forward(x):
 
 def silu(self):
     logger.debug("GEMS_ASCEND SILU FORWARD")
+    from flag_gems.runtime.backend._ascend.ops import nonmatrix_v13 as fast
+
+    if fast.can_silu(self):
+        return fast.optimized_silu(self)
     if self.is_contiguous():
         return silu_forward(self)
     # Ascend empty_like may not preserve a transposed input's strides. Providing

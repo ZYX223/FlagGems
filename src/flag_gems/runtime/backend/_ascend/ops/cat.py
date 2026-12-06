@@ -4,7 +4,6 @@ from typing import List, Tuple, Union
 import torch
 import triton
 import triton.language as tl
-
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import libentry
 
@@ -70,6 +69,37 @@ def _cat_copy_strided_kernel(
     )
 
 
+@libentry()
+@triton.jit
+def _cat_copy_rectangular_kernel(
+    input_ptr,
+    output_ptr,
+    outer_size,
+    INPUT_SPAN: tl.constexpr,
+    OUTPUT_SPAN: tl.constexpr,
+    CAT_OFFSET: tl.constexpr,
+    BLOCK_ROWS: tl.constexpr,
+    BLOCK_COLS: tl.constexpr,
+):
+    # Expose contiguous row slices to the Ascend compiler. Flattened div/rem
+    # addressing otherwise lowers the output copy to per-element stores.
+    rows = tl.program_id(1).to(tl.int64) * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS)
+    cols = tl.program_id(0).to(tl.int64) * BLOCK_COLS + tl.arange(0, BLOCK_COLS)
+    mask = (rows[:, None] < outer_size) & (cols[None, :] < INPUT_SPAN)
+    input_offsets = rows[:, None] * INPUT_SPAN + cols[None, :]
+    output_offsets = rows[:, None] * OUTPUT_SPAN + CAT_OFFSET + cols[None, :]
+    values = tl.load(
+        input_ptr + input_offsets,
+        mask=mask,
+    )
+
+    tl.store(
+        output_ptr + output_offsets,
+        values,
+        mask=mask,
+    )
+
+
 def _prepare_cat_inputs(A, dim):
     if len(A) == 0:
         raise RuntimeError("torch.cat(): expected a non-empty list of Tensors")
@@ -119,8 +149,94 @@ def _prepare_cat_inputs(A, dim):
     return A, dim, device, dtype, out_shape
 
 
+@libentry()
+@triton.jit
+def _cat_last_dim_multi_kernel(
+    A0,
+    A1,
+    A2,
+    A3,
+    Out,
+    ROWS: tl.constexpr,
+    WIDTHS: tl.constexpr,
+    COLUMN_BLOCKS: tl.constexpr,
+    GRID: tl.constexpr,
+    BR: tl.constexpr,
+    BC: tl.constexpr,
+):
+    output_width: tl.constexpr = WIDTHS[0] + WIDTHS[1] + WIDTHS[2] + WIDTHS[3]
+    starts: tl.constexpr = (
+        0,
+        WIDTHS[0],
+        WIDTHS[0] + WIDTHS[1],
+        WIDTHS[0] + WIDTHS[1] + WIDTHS[2],
+    )
+    for work in range(tl.program_id(0), tl.cdiv(ROWS, BR) * COLUMN_BLOCKS, GRID):
+        rows = (work // COLUMN_BLOCKS).to(tl.int64) * BR + tl.arange(0, BR)
+        cols = (work % COLUMN_BLOCKS).to(tl.int64) * BC + tl.arange(0, BC)
+        for input_id in tl.static_range(4):
+            if WIDTHS[input_id] > 0:
+                if input_id == 0:
+                    source = A0
+                elif input_id == 1:
+                    source = A1
+                elif input_id == 2:
+                    source = A2
+                else:
+                    source = A3
+                mask = (rows[:, None] < ROWS) & (cols[None, :] < WIDTHS[input_id])
+                values = tl.load(
+                    source + rows[:, None] * WIDTHS[input_id] + cols[None, :],
+                    mask,
+                    other=0,
+                )
+                tl.store(
+                    Out
+                    + rows[:, None] * output_width
+                    + starts[input_id]
+                    + cols[None, :],
+                    values,
+                    mask,
+                )
+
+
+def _try_cat_last_dim(out, inputs, dim):
+    if not (
+        2 <= len(inputs) <= 4
+        and dim == out.ndim - 1
+        and out.dtype == torch.float32
+        and out.is_contiguous()
+        and all(x.dtype == torch.float32 and x.is_contiguous() for x in inputs)
+    ):
+        return False
+    widths = tuple(x.shape[-1] for x in inputs) + (0,) * (4 - len(inputs))
+    rows = math.prod(out.shape[:-1])
+    bc = 128 if max(widths) <= 128 else 512
+    br = 8
+    blocks = triton.cdiv(max(widths), bc)
+    grid = min(65535, triton.cdiv(rows, br) * blocks)
+    pointers = list(inputs) + [inputs[0]] * (4 - len(inputs))
+    with torch_device_fn.device(out.device):
+        _cat_last_dim_multi_kernel[(grid,)](
+            *pointers,
+            out,
+            rows,
+            widths,
+            blocks,
+            grid,
+            br,
+            bc,
+            num_warps=4,
+            multibuffer=False,
+        )
+    return True
+
+
 def _cat_fill_triton(out, A, dim):
     if len(A) == 0 or out.numel() == 0:
+        return
+
+    if _try_cat_last_dim(out, A, dim):
         return
 
     BLOCK_SIZE = 256
@@ -156,6 +272,27 @@ def _cat_fill_triton(out, A, dim):
                     BLOCK_SIZE=BLOCK_SIZE,
                 )
 
+            elif a.dtype == torch.float32 and out.dtype == torch.float32:
+                input_span = input_cat_size * inner_size
+                output_span = output_cat_size * inner_size
+                outer_size = n_elements // input_span
+                block_cols = min(4096, triton.next_power_of_2(input_span))
+                block_rows = max(1, 4096 // block_cols)
+                grid = (
+                    triton.cdiv(input_span, block_cols),
+                    triton.cdiv(outer_size, block_rows),
+                )
+                _cat_copy_rectangular_kernel[grid](
+                    a,
+                    out,
+                    outer_size,
+                    INPUT_SPAN=input_span,
+                    OUTPUT_SPAN=output_span,
+                    CAT_OFFSET=cat_offset * inner_size,
+                    BLOCK_ROWS=block_rows,
+                    BLOCK_COLS=block_cols,
+                )
+
             else:
                 _cat_copy_strided_kernel[grid](
                     a,
@@ -189,6 +326,11 @@ def cat(
 
     if len(A) == 1:
         return A[0]
+    from flag_gems.runtime.backend._ascend.ops import nonmatrix_v13 as fast
+
+    result = fast.try_cat(A, dim)
+    if result is not None:
+        return result
 
     out = torch.empty(
         out_shape,
