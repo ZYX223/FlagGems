@@ -24,6 +24,7 @@ from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
 from flag_gems.utils.device_info import get_device_capability, get_sm_count
+from flag_gems.utils.matmul_precision import float32_dot_precision, matmul_dot
 from flag_gems.utils.triton_version_utils import (  # noqa: F401
     HAS_TLE,
     HAS_TLE_DEVICE_MESH,
@@ -84,6 +85,7 @@ def mm_kernel_general(
     BLOCK_K: tl.constexpr,
     GROUP_M: tl.constexpr,
     IS_FP64: tl.constexpr = False,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     # matrix multiplication
     pid = ext.program_id(0)
@@ -116,9 +118,11 @@ def mm_kernel_general(
             a = a.to(C.dtype.element_ty)
             b = b.to(C.dtype.element_ty)
         if IS_FP64:
-            acc += tl.dot(a, b, allow_tf32=False)
+            acc += matmul_dot(a, b, input_precision=FLOAT32_PRECISION)
         else:
-            acc += tl.dot(a, b, out_dtype=tl.float32, allow_tf32=False)
+            acc += matmul_dot(
+                a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION
+            )
 
     # loop peeling
     rk = (prev_multiple + tl.arange(0, BLOCK_K)).to(tl.int64)
@@ -137,9 +141,9 @@ def mm_kernel_general(
         a = a.to(C.dtype.element_ty)
         b = b.to(C.dtype.element_ty)
     if IS_FP64:
-        acc += tl.dot(a, b, allow_tf32=False)
+        acc += matmul_dot(a, b, input_precision=FLOAT32_PRECISION)
     else:
-        acc += tl.dot(a, b, out_dtype=tl.float32, allow_tf32=False)
+        acc += matmul_dot(a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION)
 
     acc = acc.to(C.dtype.element_ty)
     # rematerialize rm and rn to save registers
@@ -418,7 +422,7 @@ def get_higher_dtype(a, b):
             return a
 
 
-def general_mm(a, b, c, M, N, K):
+def general_mm(a, b, c, M, N, K, *, float32_precision=None):
     grid = lambda META: (
         triton.cdiv(M, META["BLOCK_M"]) * triton.cdiv(N, META["BLOCK_N"]),
     )
@@ -438,6 +442,11 @@ def general_mm(a, b, c, M, N, K):
             c.stride(1),
             GROUP_M=8,
             IS_FP64=a.dtype == torch.float64,
+            FLOAT32_PRECISION=(
+                float32_dot_precision(a.dtype, b.dtype, a.device.type)
+                if float32_precision is None
+                else float32_precision
+            ),
         )
     return c
 
@@ -462,6 +471,7 @@ def mm_kernel_syrk(
     stride_cn,
     BLOCK_M: tl.constexpr,
     BLOCK_K: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     pid = tl.program_id(0)
 
@@ -504,7 +514,7 @@ def mm_kernel_syrk(
             mask=mask_k[:, None],
             other=0.0,
         )
-        acc += tl.dot(a, b, out_dtype=tl.float32, allow_tf32=False)
+        acc += matmul_dot(a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION)
 
     out = acc.to(C.dtype.element_ty)
     c_ptr = C + (rm[:, None] * stride_cm + rn[None, :] * stride_cn)
@@ -549,6 +559,7 @@ def syrk_mm(a, c, M, K):
             a.stride(1),
             c.stride(0),
             c.stride(1),
+            FLOAT32_PRECISION=float32_dot_precision(a.dtype, a.dtype, a.device.type),
         )
     return c
 
@@ -630,4 +641,36 @@ def router_gemm(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
     N = weight.shape[0]
     c = torch.empty((M, N), device=x.device, dtype=torch.float32)
     b = weight.t().contiguous()
-    return general_mm(x, b, c, M, N, K)
+    return general_mm(x, b, c, M, N, K, float32_precision="ieee")
+
+
+# Isolated qualification fix: never launch a peeled matrix kernel for K=0.
+# Only valid, same-device FP32 empty dimensions are handled here. Every
+# nonempty input and unsupported API combination retains the original path.
+_rne_empty_original_mm = mm
+_rne_empty_original_mm_out = mm_out
+
+
+def _rne_empty_matrix_result(a, b, out=None):
+    if not (a.ndim == b.ndim == 2 and a.shape[1] == b.shape[0]
+            and a.device == b.device and a.dtype == b.dtype == torch.float32):
+        return None
+    M, K = a.shape
+    N = b.shape[1]
+    if M != 0 and K != 0 and N != 0:
+        return None
+    if out is not None:
+        if not (out.shape == (M, N) and out.dtype == a.dtype and out.device == a.device):
+            return None
+        return out.zero_() if K == 0 else out
+    return a.new_zeros((M, N)) if K == 0 else a.new_empty((M, N))
+
+
+def mm(a, b):
+    empty = _rne_empty_matrix_result(a, b)
+    return _rne_empty_original_mm(a, b) if empty is None else empty
+
+
+def mm_out(a, b, *, out):
+    empty = _rne_empty_matrix_result(a, b, out)
+    return _rne_empty_original_mm_out(a, b, out=out) if empty is None else empty
