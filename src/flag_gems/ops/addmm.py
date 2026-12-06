@@ -22,6 +22,7 @@ from flag_gems import runtime
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import broadcastable_to, libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
+from flag_gems.utils.matmul_precision import float32_dot_precision, matmul_dot
 
 logger = logging.getLogger(__name__)
 
@@ -32,11 +33,12 @@ def _accumulate_dot(
     a,
     b,
     IS_FP64: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     if IS_FP64:
         a = a.to(tl.float32)
         b = b.to(tl.float32)
-    return accumulator + tl.dot(a, b, allow_tf32=False)
+    return accumulator + matmul_dot(a, b, input_precision=FLOAT32_PRECISION)
 
 
 @libentry()
@@ -74,6 +76,7 @@ def addmm_kernel(
     BIAS_IS_SCALAR: tl.constexpr,
     HAS_K: tl.constexpr,
     IS_FP64: tl.constexpr = False,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     pid_m = ext.program_id(0)
     pid_n = ext.program_id(1)
@@ -105,6 +108,7 @@ def addmm_kernel(
                 a,
                 b,
                 IS_FP64,
+                FLOAT32_PRECISION=FLOAT32_PRECISION,
             )
             a_ptrs += BLOCK_SIZE_K * stride_ak
             b_ptrs += BLOCK_SIZE_K * stride_bk
@@ -189,6 +193,9 @@ def _addmm_impl(bias, mat1, mat2, out, beta, alpha):
             BIAS_IS_SCALAR=bias_is_scalar,
             HAS_K=K > 0,
             IS_FP64=mat1.dtype == torch.float64,
+            FLOAT32_PRECISION=float32_dot_precision(
+                mat1.dtype, mat2.dtype, mat1.device.type
+            ),
         )
     return out
 

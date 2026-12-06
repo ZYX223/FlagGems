@@ -22,6 +22,8 @@ import torch
 from flag_gems.utils.code_cache import code_cache_dir
 from flag_gems.utils.code_utils import IndentedBuffer, write_atomic
 
+from .grouped_index_accumulate import grouped_index_accumulate
+
 logger = logging.getLogger(__name__)
 
 
@@ -128,6 +130,9 @@ def generate_index_put_kernel(
             comp = [f"indices_idx{j} * indices{i}_stride{j}" for j in range(index_rank)]
             code.writeline(
                 f"cur_index{i} = tl.load(indices{i}_ptr + {' + '.join(comp)}, mask=mask0, other=0)"
+            )
+            code.writeline(
+                f"cur_index{i} = tl.where(cur_index{i} < 0, cur_index{i} + input_shape{i}, cur_index{i})"
             )
         code.newline()
         index_mask = [
@@ -256,7 +261,7 @@ class IndexPutFunction:
                 "_index_put_jit_function",
                 code,
             )
-            file_name = f"index_put_{key}.py"
+            file_name = f"index_put_signed_{key}.py"
             file_path = code_cache_dir() / file_name
             write_atomic(file_path, code.getvalue())
 
@@ -505,6 +510,9 @@ def _index_put_impl_(inp, indices, values, accumulate=False, unsafe=False):
     # This is consistent with how PyTorch handles it internally.
 
     indices = list(indices)
+    if (accumulate and unsafe and len(indices) == 1 and isinstance(indices[0], torch.Tensor)
+            and grouped_index_accumulate(inp, indices[0], values, dim=0, allow_negative=True)):
+        return inp
     if len(indices) == 1 and indices[0].dtype == torch.bool:
         mask = indices[0]
 

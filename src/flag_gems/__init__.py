@@ -1290,6 +1290,17 @@ _FULL_CONFIG = (
     ("zeros_like", zeros_like),
 )
 
+if vendor_name == "mthreads":
+    from flag_gems.runtime.backend._mthreads.ops.graphcast_foreach import (
+        FOREACH_CONFIG, foreach_add_scalar_, foreach_addcdiv_scalarlist_, foreach_addcmul_scalar_,
+        foreach_div_scalarlist_, foreach_lerp_scalar_, foreach_mul_scalar_, foreach_norm,
+        foreach_sqrt, zero_,
+    )
+
+    _FULL_CONFIG = tuple((name, zero_) if name == "zero_" else (name, *rest)
+                         for name, *rest in _FULL_CONFIG) + FOREACH_CONFIG
+
+
 # Cache mapping from function name -> list of _FULL_CONFIG entries for quick lookup
 FULL_CONFIG_BY_FUNC = {}
 for _item in _FULL_CONFIG:

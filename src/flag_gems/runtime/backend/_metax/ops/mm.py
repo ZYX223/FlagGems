@@ -26,6 +26,7 @@ from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
 from flag_gems.utils.device_info import get_l2_cache_size, get_sm_count
+from flag_gems.utils.matmul_precision import float32_dot_precision, matmul_dot
 
 logger = logging.getLogger(__name__)
 EXPAND_CONFIG_FILENAME = os.path.normpath(
@@ -158,6 +159,7 @@ def mm_kernel(
     UPGRADE_A_OFFS: tl.constexpr,
     UPGRADE_B_OFFS: tl.constexpr,
     UPGRADE_C_OFFS: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     # matrix multiplication
     if UPGRADE:
@@ -219,12 +221,8 @@ def mm_kernel(
         if a.dtype != b.dtype:
             a = a.to(C.dtype.element_ty)
             b = b.to(C.dtype.element_ty)
-        acc = tl.dot(
-            a,
-            b,
-            acc,
-            out_dtype=dot_out_dtype,
-            allow_tf32=False,
+        acc = matmul_dot(
+            a, b, acc, out_dtype=dot_out_dtype, input_precision=FLOAT32_PRECISION
         )
         A += BLOCK_K * stride_ak
         B += BLOCK_K * stride_bk
@@ -276,6 +274,7 @@ def mm_kernel_nn(
     EVEN_M: tl.constexpr,
     EVEN_N: tl.constexpr,
     EVEN_K: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     pid = tl.program_id(0)
     grid_m = tl.cdiv(M, BLOCK_M)
@@ -314,7 +313,9 @@ def mm_kernel_nn(
         if a.dtype != b.dtype:
             a = a.to(C.dtype.element_ty)
             b = b.to(C.dtype.element_ty)
-        acc = tl.dot(a, b, acc, out_dtype=tl.float32, allow_tf32=False)
+        acc = matmul_dot(
+            a, b, acc, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION
+        )
         a_ptrs += BLOCK_K
         b_ptrs += BLOCK_K * N
 
@@ -357,6 +358,7 @@ def mm_kernel_nt(
     EVEN_M: tl.constexpr,
     EVEN_N: tl.constexpr,
     EVEN_K: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     pid = tl.program_id(0)
     grid_m = tl.cdiv(M, BLOCK_M)
@@ -395,7 +397,9 @@ def mm_kernel_nt(
         if a.dtype != b.dtype:
             a = a.to(C.dtype.element_ty)
             b = b.to(C.dtype.element_ty)
-        acc = tl.dot(a, b, acc, out_dtype=tl.float32, allow_tf32=False)
+        acc = matmul_dot(
+            a, b, acc, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION
+        )
         a_ptrs += BLOCK_K
         b_ptrs += BLOCK_K
 
@@ -683,6 +687,7 @@ def mm_kernel_splitk(
     BLOCK_N: tl.constexpr,
     BLOCK_K: tl.constexpr,
     SPLIT_K: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     pid = tl.program_id(0)
     pid_k = tl.program_id(1)
@@ -712,7 +717,7 @@ def mm_kernel_splitk(
             mask=(offsets_k[:, None] < K) & (offsets_n[None, :] < N),
             other=0.0,
         )
-        acc += tl.dot(a, b, out_dtype=tl.float32, allow_tf32=False)
+        acc += matmul_dot(a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION)
 
     c_ptrs = C + offsets_m[:, None] * stride_cm + offsets_n[None, :] * stride_cn
     mask = (offsets_m < M)[:, None] & (offsets_n < N)[None, :]
@@ -738,6 +743,7 @@ def splitk_mm(a, b, c, M, N, K):
             b.stride(1),
             c.stride(0),
             c.stride(1),
+            FLOAT32_PRECISION=float32_dot_precision(a.dtype, b.dtype, a.device.type),
         )
     return c
 
@@ -767,6 +773,7 @@ def mm_kernel_splitk_partial(
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_K: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     pid = tl.program_id(0)
     pid_k = tl.program_id(1)
@@ -796,7 +803,7 @@ def mm_kernel_splitk_partial(
             mask=(offsets_k[:, None] < K) & (offsets_n[None, :] < N),
             other=0.0,
         )
-        acc += tl.dot(a, b, out_dtype=tl.float32, allow_tf32=False)
+        acc += matmul_dot(a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION)
 
     p_ptrs = P + pid_k * M * N + offsets_m[:, None] * N + offsets_n[None, :]
     mask = (offsets_m < M)[:, None] & (offsets_n < N)[None, :]
@@ -869,6 +876,7 @@ def mm_kernel_small_n_dot_partial(
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_K: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     pid = tl.program_id(0)
     pid_k = tl.program_id(1)
@@ -896,7 +904,7 @@ def mm_kernel_small_n_dot_partial(
             mask=(offsets_k[:, None] < K) & (offsets_n[None, :] < N),
             other=0.0,
         )
-        acc += tl.dot(a, b, out_dtype=tl.float32, allow_tf32=False)
+        acc += matmul_dot(a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION)
 
     p_offsets = pid_k * M * N + offsets_m[:, None] * N + offsets_n[None, :]
     mask = (offsets_m < M)[:, None] & (offsets_n < N)[None, :]
@@ -1111,6 +1119,7 @@ def _launch_splitk_mm_two_step(a, b, c, M, N, K, split_k):
             b.stride(0),
             b.stride(1),
             SPLIT_K=split_k,
+            FLOAT32_PRECISION=float32_dot_precision(a.dtype, b.dtype, a.device.type),
         )
         _launch_splitk_reduce(partials, c, M, N, split_k)
     return c
@@ -1166,6 +1175,9 @@ def small_n_mm(a, b, c, M, N, K):
                 BLOCK_N=_SMALL_N_DOT_BLOCK_N,
                 BLOCK_K=block_k,
                 num_warps=num_warps,
+                FLOAT32_PRECISION=float32_dot_precision(
+                    a.dtype, b.dtype, a.device.type
+                ),
             )
         _launch_splitk_reduce(partials, c, M, N, split_k)
     return c
@@ -1209,6 +1221,7 @@ def general_mm(a, b, c, M, N, K):
             c.stride(1),
             dot_out_dtype=dot_out_dtype,
             GROUP_M=8,
+            FLOAT32_PRECISION=float32_dot_precision(a.dtype, b.dtype, a.device.type),
         )
     return c
 
@@ -1226,6 +1239,7 @@ def general_mm_nn(a, b, c, M, N, K):
             N,
             K,
             GROUP_M=8,
+            FLOAT32_PRECISION=float32_dot_precision(a.dtype, b.dtype, a.device.type),
         )
     return c
 
@@ -1243,6 +1257,7 @@ def general_mm_nt(a, b, c, M, N, K):
             N,
             K,
             GROUP_M=8,
+            FLOAT32_PRECISION=float32_dot_precision(a.dtype, b.dtype, a.device.type),
         )
     return c
 

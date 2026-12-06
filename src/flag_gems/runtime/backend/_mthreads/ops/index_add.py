@@ -14,6 +14,7 @@
 
 import logging
 
+import torch
 import triton
 import triton.language as tl
 
@@ -21,6 +22,8 @@ from flag_gems import runtime
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import dim_compress, libentry
 from flag_gems.utils import triton_lang_extension as ext
+
+from .grouped_index_accumulate import grouped_index_accumulate
 
 logger = logging.getLogger(__name__)
 
@@ -140,15 +143,97 @@ def index_add(inp, dim, index, src, alpha=1):
         return out
 
 
+@libentry()
+@triton.jit
+def _index_add_direct_suffix_kernel(
+    out,
+    index,
+    src,
+    row_count,
+    index_len,
+    out_rows,
+    features,
+    out_batch_stride,
+    out_row_stride,
+    src_batch_stride,
+    src_row_stride,
+    alpha,
+    BLOCK_ROWS: tl.constexpr,
+    BLOCK_FEATURES: tl.constexpr,
+):
+    rows = ext.program_id(0).to(tl.int64) * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS)[:, None]
+    cols = ext.program_id(1) * BLOCK_FEATURES + tl.arange(0, BLOCK_FEATURES)[None, :]
+    edge = rows % index_len
+    batch = rows // index_len
+    row_mask = rows < row_count
+    receiver = tl.load(index + edge, mask=row_mask, other=0).to(tl.int64)
+    mask = row_mask & (cols < features) & (receiver >= 0) & (receiver < out_rows)
+    src_offset = batch * src_batch_stride + edge * src_row_stride + cols
+    out_offset = batch * out_batch_stride + receiver * out_row_stride + cols
+    value = tl.load(src + src_offset, mask=mask, other=0.0)
+    tl.atomic_add(out + out_offset, alpha * value, mask=mask)
+
+
+def _has_disjoint_feature_rows(tensor):
+    batches, rows, features = tensor.shape
+    batch_stride, row_stride, feature_stride = tensor.stride()
+    row_span = (rows - 1) * row_stride + features
+    return (feature_stride == 1 and row_stride >= features
+            and (batches == 1 or batch_stride >= row_span))
+
+
+def _can_use_index_add_direct_suffix(inp, dim, index, src, alpha):
+    if (inp.ndim != 3 or src.ndim != 3 or dim not in (1, -2)
+            or type(alpha) not in (int, float)
+            or inp.device.type != "musa" or not (inp.device == src.device == index.device)
+            or inp.dtype != torch.float32 or src.dtype != torch.float32
+            or index.ndim != 1 or index.dtype not in (torch.int32, torch.int64)
+            or any(t.layout != torch.strided or t.is_neg() for t in (inp, src, index))
+            or torch.are_deterministic_algorithms_enabled()):
+        return False
+    batch, out_rows, features = inp.shape
+    if (batch == 0 or out_rows == 0 or not 1 < features <= 2048
+            or index.numel() == 0 or src.shape != (batch, index.numel(), features)
+            or not index.is_contiguous()
+            or not _has_disjoint_feature_rows(inp) or not _has_disjoint_feature_rows(src)
+            or torch._C._is_alias_of(inp, src) or torch._C._is_alias_of(inp, index)):
+        return False
+    if torch.is_grad_enabled() and inp.requires_grad:
+        base = inp._base
+        if inp.is_leaf or (base is not None and base.requires_grad and base.is_leaf):
+            return False
+    return True
+
+
+def _index_add_direct_suffix(inp, index, src, alpha):
+    logger.debug("GEMS_MTHREADS INDEX_ADD_DIRECT_SUFFIX")
+    batch, out_rows, features = inp.shape
+    index_len = index.numel()
+    row_count = batch * index_len
+    block_rows = 4
+    block_features = min(512, triton.next_power_of_2(features))
+    grid = (triton.cdiv(row_count, block_rows), triton.cdiv(features, block_features))
+    with torch_device_fn.device(inp.device):
+        _index_add_direct_suffix_kernel[grid](
+            inp, index, src, row_count, index_len, out_rows, features,
+            inp.stride(0), inp.stride(1), src.stride(0), src.stride(1), alpha,
+            BLOCK_ROWS=block_rows, BLOCK_FEATURES=block_features,
+        )
+    # The nonlast legacy route ends in copy_(), which updates the version.
+    torch.autograd.graph.increment_version(inp)
+    return inp
+
+
 def index_add_(inp, dim, index, src, alpha=1):
     """
     In-place version of index_add.
     """
     logger.debug("GEMS_MTHREADS INDEX_ADD_")
 
-    # Make index and src contiguous
-    index = index.contiguous()
-    src = src.contiguous()
+    use_direct = _can_use_index_add_direct_suffix(inp, dim, index, src, alpha)
+    if not use_direct:
+        index = index.contiguous()
+        src = src.contiguous()
 
     # Normalize dimension
     dim = dim % inp.ndim
@@ -163,6 +248,12 @@ def index_add_(inp, dim, index, src, alpha=1):
     idx_min = index.min().item()
     idx_max = index.max().item()
     assert idx_min >= 0 and idx_max < inp_len, "0 <= index < self.size(dim)"
+
+    if use_direct:
+        if alpha == 1 and grouped_index_accumulate(inp, index, src, dim=1, allow_negative=False):
+            torch.autograd.graph.increment_version(inp)
+            return inp
+        return _index_add_direct_suffix(inp, index, src, alpha)
 
     # Move target dim to last position
     final_dim = inp.ndim - 1

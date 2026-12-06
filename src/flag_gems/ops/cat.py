@@ -19,6 +19,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flag_gems.runtime import torch_device_fn
+
 logger = logging.getLogger(__name__)
 
 
@@ -316,6 +318,84 @@ def cat_out(
     return out
 
 
+@triton.jit
+def _cat_direct_rows_kernel(
+    out,
+    inputs,
+    row_counts,
+    row_strides,
+    row_offsets,
+    column_offsets,
+    block_starts,
+    WIDTHS: tl.constexpr,
+    OUT_WIDTH: tl.constexpr,
+    TILE_FEATURES: tl.constexpr,
+    TILE_ROWS: tl.constexpr,
+):
+    pid = tl.program_id(0)
+    for i in tl.static_range(len(WIDTHS)):
+        if (pid >= block_starts[i]) & (pid < block_starts[i + 1]):
+            tile = pid - block_starts[i]
+            feature_blocks: tl.constexpr = (WIDTHS[i] + TILE_FEATURES[i] - 1) // TILE_FEATURES[i]
+            rows = ((tile // feature_blocks) * TILE_ROWS[i] + tl.arange(0, TILE_ROWS[i])).to(tl.int64)
+            cols = (tile % feature_blocks) * TILE_FEATURES[i] + tl.arange(0, TILE_FEATURES[i])
+            mask = (rows < row_counts[i])[:, None] & (cols < WIDTHS[i])[None, :]
+            source = rows[:, None] * row_strides[i] + cols[None, :]
+            target = (rows[:, None] + row_offsets[i]) * OUT_WIDTH + cols[None, :] + column_offsets[i]
+            data = tl.load(inputs[i] + source, mask=mask, other=0)
+            tl.store(out + target, data, mask=mask)
+
+
+def _can_use_cat_direct_rows(tensors, dim):
+    if dim not in (1, 2) or not 2 <= len(tensors) <= 4:
+        return False
+    device = tensors[0].device
+    return device.type == "musa" and all(
+        t.device == device
+        and t.layout == torch.strided
+        and t.dtype == torch.float32
+        and not t.is_neg()
+        and t.ndim == 3
+        and t.shape[0] == 1
+        and t.shape[1] > 0
+        and 0 < t.shape[2] <= 2048
+        and t.stride(2) == 1
+        and t.stride(1) >= t.shape[2]
+        for t in tensors
+    )
+
+
+def _cat_direct_rows(tensors, dim, out):
+    logger.debug("GEMS CAT_DIRECT_ROWS")
+    widths = tuple(t.shape[2] for t in tensors)
+    row_counts = tuple(t.shape[1] for t in tensors)
+    row_strides = tuple(t.stride(1) for t in tensors)
+    tile_features = tuple(min(512, triton.next_power_of_2(w)) for w in widths)
+    tile_rows = tuple(2048 // b for b in tile_features)
+    block_starts = [0]
+    row_offsets = [0]
+    column_offsets = [0]
+    for rows, width, tr, tf in zip(row_counts, widths, tile_rows, tile_features):
+        block_starts.append(block_starts[-1] + triton.cdiv(rows, tr) * triton.cdiv(width, tf))
+        row_offsets.append(row_offsets[-1] + (rows if dim == 1 else 0))
+        column_offsets.append(column_offsets[-1] + (width if dim == 2 else 0))
+    with torch_device_fn.device(out.device):
+        _cat_direct_rows_kernel[(block_starts[-1],)](
+            out,
+            tuple(tensors),
+            row_counts,
+            row_strides,
+            tuple(row_offsets[:-1]),
+            tuple(column_offsets[:-1]),
+            tuple(block_starts),
+            WIDTHS=widths,
+            OUT_WIDTH=out.shape[2],
+            TILE_FEATURES=tile_features,
+            TILE_ROWS=tile_rows,
+        )
+    return out
+
+
 def cat(
     A: Union[Tuple[torch.Tensor, ...], List[torch.Tensor]], dim: int = 0
 ) -> torch.Tensor:
@@ -339,7 +419,9 @@ def cat(
     if mode == "empty":
         return payload
 
-    A, dim, out_shape, dtype, device = payload
+    tensors, dim, out_shape, dtype, device = payload
     out = torch.empty(out_shape, dtype=dtype, device=device)
-    _cat_run_kernel(A, dim, out_shape, out)
+    if _can_use_cat_direct_rows(A, dim):
+        return _cat_direct_rows(tensors, dim, out)
+    _cat_run_kernel(tensors, dim, out_shape, out)
     return out
