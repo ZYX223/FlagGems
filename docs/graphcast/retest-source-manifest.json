@@ -527,7 +527,7 @@
   "src/flag_gems/ops/isposinf.py": "5a4d07f79c8ce0e33bb3abd0546361bf8ea6d52d7a6daa484330830ba31c3633",
   "src/flag_gems/ops/kron.py": "ca02822baf57f8b1323b16052a16bd9eff18d87fa4a96057e5ba3f7da708762b",
   "src/flag_gems/ops/kthvalue.py": "c936efc8fb4259f312de0a5f91802f6bbe22f61500029737d21f97b982e52d12",
-  "src/flag_gems/ops/layernorm.py": "78ff9b1465ba3af3aa68713abc8789e9869305b1a3e923b7f17e248297ee188a",
+  "src/flag_gems/ops/layernorm.py": "ffaaade8511e0240427165d609e115aee648b76d57a2717966a8a545dc33b2e0",
   "src/flag_gems/ops/lcm.py": "ef51496038c58eb85745596837bf926f2f79932a070ad0e7c842c1df0c066e79",
   "src/flag_gems/ops/ldl_factor_ex.py": "47ca0be483d2aa6c031a82917164dd8bca83ef114c8725a7794359f862f1085d",
   "src/flag_gems/ops/le.py": "6e7ae92c789463333bebbc2981bd82e5459ec1381487502366cc3b542c9a8783",
