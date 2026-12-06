@@ -146,6 +146,94 @@ def _get_num_warps(total_elements):
         return 16
 
 
+@libentry()
+@triton.jit
+def _index_select_direct_rows_kernel(
+    inp,
+    out,
+    index,
+    row_count,
+    index_len,
+    inp_rows,
+    inp_batch_stride,
+    inp_row_stride,
+    FEATURES: tl.constexpr,
+    BATCHED: tl.constexpr,
+    BLOCK_ROWS: tl.constexpr,
+    BLOCK_FEATURES: tl.constexpr,
+):
+    rows = (
+        ext.program_id(0).to(tl.int64) * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS)[:, None]
+    )
+    cols = ext.program_id(1) * BLOCK_FEATURES + tl.arange(0, BLOCK_FEATURES)[None, :]
+    if BATCHED:
+        batch = rows // index_len
+        edge = rows % index_len
+    else:
+        batch = 0
+        edge = rows
+    row_mask = rows < row_count
+    selected = tl.load(index + edge, mask=row_mask, other=0).to(tl.int64)
+    mask = row_mask & (selected >= 0) & (selected < inp_rows) & (cols < FEATURES)
+    src_offsets = batch * inp_batch_stride + selected * inp_row_stride + cols
+    values = tl.load(inp + src_offsets, mask=mask, other=0.0)
+    tl.store(out + rows * FEATURES + cols, values, mask=mask)
+
+
+def _can_select_direct_rows(inp, dim, index):
+    if (
+        inp.ndim != 3
+        or dim != 1
+        or inp.device.type != "musa"
+        or inp.device != index.device
+        or inp.dtype != torch.float32
+        or index.dtype not in (torch.int32, torch.int64)
+        or inp.layout != torch.strided
+        or index.layout != torch.strided
+        or inp.is_neg()
+    ):
+        return False
+    # Checking the bounds flag requires a host read.
+    capturing = getattr(torch_device_fn, "is_current_stream_capturing", None)
+    if capturing is not None and capturing():
+        return False
+    batches, rows, features = inp.shape
+    batch_stride, row_stride, feature_stride = inp.stride()
+    return (
+        1 < features <= 2048
+        and feature_stride == 1
+        and row_stride >= features
+        and batch_stride > 0
+        and (batches == 1 or batch_stride >= (rows - 1) * row_stride + features)
+    )
+
+
+def _select_direct_rows(inp, out, index, index_len):
+    logger.debug("GEMS_MTHREADS INDEX_SELECT_DIRECT_ROWS")
+    batches, rows, features = inp.shape
+    row_count = batches * index_len
+    block_rows = 4
+    block_features = min(512, triton.next_power_of_2(features))
+    grid = (triton.cdiv(row_count, block_rows), triton.cdiv(features, block_features))
+    with torch_device_fn.device(inp.device):
+        _index_select_direct_rows_kernel[grid](
+            inp,
+            out,
+            index,
+            row_count,
+            index_len,
+            rows,
+            inp.stride(0),
+            inp.stride(1),
+            FEATURES=features,
+            BATCHED=batches != 1,
+            BLOCK_ROWS=block_rows,
+            BLOCK_FEATURES=block_features,
+            num_warps=_get_num_warps(block_rows * block_features),
+        )
+    return out
+
+
 def index_select(inp, dim, index):
     logger.debug("GEMS_MTHREADS INDEX_SELECT")
     assert dim >= -inp.ndim and dim < inp.ndim, "Invalid dim"
@@ -161,6 +249,14 @@ def index_select(inp, dim, index):
     out_shape = list(inp.shape)
     out_shape[dim] = index_len
     out = torch.empty(out_shape, dtype=inp.dtype, device=inp.device)
+
+    if _can_select_direct_rows(inp, dim, index):
+        from flag_gems.ops.index_select import _validated_row_indices
+
+        index = _validated_row_indices(index, inp.shape[1])
+        if out.numel() == 0:
+            return out
+        return _select_direct_rows(inp, out, index, index_len)
 
     if inp.numel() == 0 or index_len == 0:
         return out

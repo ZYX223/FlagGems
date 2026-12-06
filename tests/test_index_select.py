@@ -79,11 +79,11 @@ def test_index_select_feature_rows(shape, dtype, index_dtype):
 
 @pytest.mark.index_select
 @pytest.mark.skipif(
-    flag_gems.vendor_name not in ("hygon", "thead", "metax"),
+    flag_gems.vendor_name not in ("hygon", "thead", "metax", "ascend", "mthreads"),
     reason="Feature-row dispatch is enabled only on these backends",
 )
 def test_index_select_feature_row_boundaries():
-    x = torch.randn((1, 5, 17), device=flag_gems.device)
+    x = torch.randn((1, 5, 512), device=flag_gems.device)
     for values in ([], 2):
         index = torch.tensor(values, dtype=torch.long, device=x.device)
         actual = flag_gems.index_select(x, 1, index)
@@ -96,3 +96,29 @@ def test_index_select_feature_row_boundaries():
         index = torch.tensor([0] * 1024 + [value], device=x.device, dtype=torch.long)
         with pytest.raises(IndexError, match="out of range"):
             flag_gems.index_select(x, 1, index)
+
+
+@pytest.mark.index_select
+@pytest.mark.skipif(
+    flag_gems.vendor_name not in ("ascend", "mthreads"), reason="Backend row kernels"
+)
+@pytest.mark.parametrize("index_dtype", [torch.int32, torch.int64])
+def test_index_select_backend_rows(index_dtype):
+    # Cross the Ascend grid limit with an odd tail. Exercise both row and
+    # column tails on MUSA, including offsets between batches.
+    cases = (
+        [(1, 512, 65537)]
+        if flag_gems.vendor_name == "ascend"
+        else [(1, 512, 7), (2, 513, 7), (2, 2048, 5)]
+    )
+    for batch, width, count in cases:
+        x = torch.randn(
+            (batch, 11, width + 5), device=flag_gems.device, dtype=torch.float32
+        )[..., 2 : width + 2]
+        index = torch.randint(11, (2 * count,), device=x.device, dtype=index_dtype)[::2]
+        expected = torch.index_select(
+            utils.to_reference(x), 1, utils.to_reference(index).contiguous()
+        )
+        actual = flag_gems.index_select(x, -2, index)
+        assert actual.is_contiguous()
+        utils.gems_assert_equal(actual, expected)

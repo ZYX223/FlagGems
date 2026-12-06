@@ -19,6 +19,7 @@ import torch
 import triton
 import triton.language as tl
 
+from flag_gems.runtime import torch_device_fn
 from flag_gems.runtime.backend._ascend import heuristics_config_utils as _hcu
 from flag_gems.runtime.backend._ascend.tensorview import (
     HAS_TENSORVIEW,
@@ -65,23 +66,75 @@ def index_select_kernel(
         tl.store(out + out_off, selected, mask=out_mask)
 
 
+@libentry()
+@triton.jit
+def index_select_rows_kernel(
+    inp,
+    out,
+    index,
+    index_len,
+    ROW_STRIDE: tl.constexpr,
+    ROWS_PER_PROGRAM: tl.constexpr,
+):
+    program = ext.program_id(axis=0).to(tl.int64)
+    features = tl.arange(0, 512).to(tl.int64)
+    for block in range(ROWS_PER_PROGRAM):
+        row = program * ROWS_PER_PROGRAM + block
+        active = row < index_len
+        # Tail pointers stay inside both allocations even if masked lowering
+        # materializes an address. Index validation precedes every launch.
+        safe_row = tl.where(active, row, 0)
+        node = tl.load(index + safe_row, mask=active, other=0).to(tl.int64)
+        values = tl.load(inp + node * ROW_STRIDE + features, mask=active, other=0.0)
+        tl.store(out + safe_row * 512 + features, values, mask=active)
+
+
 def _index_select_generic(inp, dim, index):
     logger.debug("GEMS_ASCEND INDEX_SELECT")
     assert dim >= -inp.ndim and dim < inp.ndim, "Invalid dim"
     assert index.ndim <= 1, "Index should have dimension 1 or 0"
-    # NOTE: there used to be an
-    #   assert ((i >= 0 and i < inp.size(dim)) for i in index)
-    # here. The generator expression is always truthy, so it never validated
-    # anything, but creating it still evaluates `iter(index)` eagerly, and
-    # `Tensor.__iter__` unbinds the whole index on the host (~4096
-    # `torch.as_strided` calls for a 4096-element index, ~11 ms per call).
-    # Removed for #9127; range checking would need a device->host reduction.
-
     if index.ndim == 0:
         index = index.unsqueeze(0)
     dim = dim % inp.ndim
     inp_shape = list(inp.shape)
     index_len = index.numel()
+
+    # TensorView handles dim=0 separately. Copy a whole feature row here,
+    # including when adjacent rows have padding.
+    if (
+        inp.ndim == 3
+        and dim == 1
+        and inp.shape[0] == 1
+        and inp.shape[2] == 512
+        and inp.dtype == torch.float32
+        and not inp.is_neg()
+        and inp.layout == torch.strided
+        and inp.stride(2) == 1
+        and inp.stride(1) >= 512
+        and index.device == inp.device
+        and index.layout == torch.strided
+        and index.dtype in (torch.int32, torch.int64)
+        # Checking the bounds flag requires a host read.
+        and not torch_device_fn.is_current_stream_capturing()
+    ):
+        from flag_gems.ops.index_select import _validated_row_indices
+
+        index = _validated_row_indices(index, inp.shape[1])
+        out = inp.new_empty((1, index_len, 512))
+        if index_len:
+            # Ascend limits the grid to 65535 programs.
+            rows_per_program = triton.cdiv(index_len, 65535)
+            grid = (triton.cdiv(index_len, rows_per_program),)
+            with torch_device_fn.device(inp.device):
+                index_select_rows_kernel[grid](
+                    inp,
+                    out,
+                    index,
+                    index_len,
+                    ROW_STRIDE=inp.stride(1),
+                    ROWS_PER_PROGRAM=rows_per_program,
+                )
+        return out
 
     # `index_select_kernel` tiles the *selected* axis (BLOCK_N spans `index`),
     # so with dim=0 on a wide contiguous tensor -- e.g. the (vocab, hidden)

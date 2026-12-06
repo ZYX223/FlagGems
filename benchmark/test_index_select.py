@@ -41,7 +41,7 @@ class TensorSelectBenchmark(base.GenericBenchmark2DOnly):
             for shape in shapes
             if len(shape) == 2 and shape[0] > 16 and shape[1] > 16
         ]
-        if flag_gems.vendor_name in ("hygon", "thead", "metax"):
+        if flag_gems.vendor_name in ("hygon", "thead", "metax", "ascend", "mthreads"):
             shapes.extend(FEATURE_SHAPES)
         return shapes
 

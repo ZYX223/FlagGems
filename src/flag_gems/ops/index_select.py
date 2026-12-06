@@ -98,6 +98,22 @@ def _check_feature_row_indices(index, length, rows, invalid, BLOCK: tl.constexpr
         tl.atomic_or(invalid, 1)
 
 
+def _validated_row_indices(index, rows):
+    length = index.numel()
+    # Validate before using indices as offsets. The kernel reads a flat index array.
+    index = index.resolve_neg().contiguous()
+    block = 1024
+    if length:
+        invalid = torch.zeros((), device=index.device, dtype=torch.int32)
+        with runtime.torch_device_fn.device(index.device):
+            _check_feature_row_indices[(triton.cdiv(length, block),)](
+                index, length, rows, invalid, BLOCK=block
+            )
+        if invalid.item():
+            raise IndexError("index_select index out of range")
+    return index
+
+
 def _try_select_feature_rows(inp, dim, index):
     """Return contiguous feature rows, or None to use the original layout path."""
     if not (
@@ -116,17 +132,8 @@ def _try_select_feature_rows(inp, dim, index):
         return None
 
     length = index.numel()
-    # Validate before using indices as offsets. The kernel reads a flat index array.
-    index = index.resolve_neg().contiguous()
+    index = _validated_row_indices(index, inp.shape[dim])
     block = 1024
-    if length:
-        invalid = torch.zeros((), device=inp.device, dtype=torch.int32)
-        with runtime.torch_device_fn.device(inp.device):
-            _check_feature_row_indices[(triton.cdiv(length, block),)](
-                index, length, inp.shape[dim], invalid, BLOCK=block
-            )
-        if invalid.item():
-            raise IndexError("index_select index out of range")
     out = inp.new_empty((*inp.shape[:-2], length, inp.shape[-1]))
     if out.numel() == 0:
         return out
