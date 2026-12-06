@@ -22,6 +22,7 @@ from flag_gems import runtime
 from flag_gems.runtime import torch_device_fn
 from flag_gems.runtime.backend._ascend import heuristics_config_utils as _hcu
 from flag_gems.utils import libentry, libtuner
+from flag_gems.utils.matmul_precision import float32_dot_precision, matmul_dot
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +54,7 @@ def mm_kernel(
     GROUP_M: tl.constexpr,
     SPLIT_K: tl.constexpr,
     EVEN_K: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     pid = tl.program_id(0)
     pid_z = tl.program_id(1)
@@ -88,7 +90,9 @@ def mm_kernel(
         if a.dtype != b.dtype:
             a = a.to(C.dtype.element_ty)
             b = b.to(C.dtype.element_ty)
-        acc += tl.dot(a, b, out_dtype=dot_out_dtype, allow_tf32=False)
+        acc += matmul_dot(
+            a, b, out_dtype=dot_out_dtype, input_precision=FLOAT32_PRECISION
+        )
         A += BLOCK_K * SPLIT_K * stride_ak
         B += BLOCK_K * SPLIT_K * stride_bk
     acc = acc.to(C.dtype.element_ty)
@@ -156,6 +160,7 @@ def mm(a, b):
             c.stride(1),
             dot_out_dtype=dot_out_dtype,
             GROUP_M=8,
+            FLOAT32_PRECISION=float32_dot_precision(a.dtype, b.dtype, a.device.type),
         )
     return c
 
@@ -190,5 +195,6 @@ def mm_out(a, b, *, out):
             out.stride(1),
             dot_out_dtype=dot_out_dtype,
             GROUP_M=8,
+            FLOAT32_PRECISION=float32_dot_precision(a.dtype, b.dtype, a.device.type),
         )
     return out

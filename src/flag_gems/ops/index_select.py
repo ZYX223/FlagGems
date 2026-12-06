@@ -52,6 +52,52 @@ def index_select_kernel(
     tl.store(out + out_off, selected, mask=final_mask)
 
 
+@libentry()
+@triton.jit
+def index_select_feature_rows_kernel(
+    inp, out, index, total, index_len, FEATURES: tl.constexpr,
+    ROW_STRIDE: tl.constexpr, PREFIX_SHAPE: tl.constexpr,
+    PREFIX_STRIDE: tl.constexpr, BLOCK: tl.constexpr,
+):
+    # Output-contiguous lanes read the feature suffix directly, without layout copies.
+    start = ext.program_id(0).to(tl.int64) * BLOCK
+    step = ext.num_programs(0).to(tl.int64) * BLOCK
+    for base in range(start, total, step):
+        pos = base + tl.arange(0, BLOCK).to(tl.int64)
+        active = pos < total
+        feature = pos % FEATURES
+        row = (pos // FEATURES) % index_len
+        prefix = pos // (FEATURES * index_len)
+        offset = tl.full((BLOCK,), 0, tl.int64)
+        for axis in tl.static_range(len(PREFIX_SHAPE) - 1, -1, -1):
+            coordinate = prefix % PREFIX_SHAPE[axis]
+            prefix = prefix // PREFIX_SHAPE[axis]
+            offset += coordinate * PREFIX_STRIDE[axis]
+        selected = tl.load(index + row, mask=active, other=0).to(tl.int64)
+        values = tl.load(inp + offset + selected * ROW_STRIDE + feature,
+                         mask=active, other=0)
+        tl.store(out + pos, values, mask=active)
+
+
+def _index_select_feature_rows(inp, dim, index):
+    shape = list(inp.shape)
+    length = index.numel()
+    shape[dim] = length
+    if length and ((index < 0) | (index >= inp.shape[dim])).any().item():
+        raise IndexError("index_select index out of range")
+    out = torch.empty(shape, dtype=inp.dtype, device=inp.device)
+    if out.numel() == 0:
+        return out
+    index = index.contiguous()
+    index_select_feature_rows_kernel[(min(triton.cdiv(out.numel(), 1024), 65535),)](
+        inp, out, index, out.numel(), length,
+        FEATURES=inp.shape[-1], ROW_STRIDE=inp.stride(-2),
+        PREFIX_SHAPE=tuple(inp.shape[:-2]), PREFIX_STRIDE=tuple(inp.stride()[:-2]),
+        BLOCK=1024, num_warps=4,
+    )
+    return out
+
+
 def index_select(inp, dim, index):
     logger.debug("GEMS INDEX SELECT")
     assert dim >= -inp.ndim and dim < inp.ndim, "Invalid dim"
@@ -62,6 +108,15 @@ def index_select(inp, dim, index):
     dim = dim % inp.ndim
     inp_shape = list(inp.shape)
     index_len = index.numel()
+
+    # Direct feature-row gather: preserve the existing path for other layouts.
+    if (
+        inp.ndim >= 2 and dim == inp.ndim - 2 and inp.shape[-1] > 0
+        and inp.stride(-1) == 1 and not inp.is_neg() and not inp.is_conj()
+        and inp.dtype in (torch.float32, torch.float16, torch.bfloat16)
+        and index.dtype in (torch.int32, torch.int64) and index.device == inp.device
+    ):
+        return _index_select_feature_rows(inp, dim, index)
 
     # with dim_compress
     inp = dim_compress(inp, dim)

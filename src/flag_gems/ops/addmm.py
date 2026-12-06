@@ -22,6 +22,7 @@ from flag_gems import runtime
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import broadcastable_to, libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
+from flag_gems.utils.matmul_precision import float32_dot_precision, matmul_dot
 
 logger = logging.getLogger(__name__)
 
@@ -32,11 +33,12 @@ def _accumulate_dot(
     a,
     b,
     IS_FP64: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     if IS_FP64:
         a = a.to(tl.float32)
         b = b.to(tl.float32)
-    return accumulator + tl.dot(a, b, allow_tf32=False)
+    return accumulator + matmul_dot(a, b, input_precision=FLOAT32_PRECISION)
 
 
 @libentry()
@@ -74,6 +76,7 @@ def addmm_kernel(
     BIAS_IS_SCALAR: tl.constexpr,
     HAS_K: tl.constexpr,
     IS_FP64: tl.constexpr = False,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     pid_m = ext.program_id(0)
     pid_n = ext.program_id(1)
@@ -105,6 +108,7 @@ def addmm_kernel(
                 a,
                 b,
                 IS_FP64,
+                FLOAT32_PRECISION=FLOAT32_PRECISION,
             )
             a_ptrs += BLOCK_SIZE_K * stride_ak
             b_ptrs += BLOCK_SIZE_K * stride_bk
@@ -129,6 +133,27 @@ def addmm_kernel(
 
     c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :] * stride_cn
     tl.store(c_ptrs, result.to(c_ptr.dtype.element_ty), mask=mask)
+
+
+# Project candidate: preserve RNE/TF32 arithmetic, alter only the pipeline.
+_pipeline_stage2_kernel = libentry()(libtuner(
+    configs=[triton.Config({"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 32}, num_warps=4, num_stages=2)],
+    key=["M", "N", "K", "stride_am", "stride_bk"],
+    strategy=["align32", "align32", "align32", "align32", "align32"],
+    warmup=5, rep=10,
+)(addmm_kernel.jit_function))
+
+
+def _pipeline_stage2_eligible(a, b, out, precision):
+    # Keep narrow/underfilled output grids on the original tuner.
+    # The isolated candidate requires at least 64 128x128 output tiles;
+    # this conservative measured-region hypothesis is qualified separately.
+    return (runtime.device.vendor_name == "thead"
+            and a.dtype == b.dtype == out.dtype == torch.float32
+            and precision == "tf32"
+            and a.shape[0] > 0 and a.shape[1] > 0 and a.shape[1] % 32 == 0 and b.shape[1] >= 128 and b.shape[1] % 128 == 0
+            and ((a.shape[0] + 127) // 128) * ((b.shape[1] + 127) // 128) >= 64
+            and a.stride(1) == 1 and b.stride(0) == 1)
 
 
 def _addmm_impl(bias, mat1, mat2, out, beta, alpha):
@@ -166,8 +191,10 @@ def _addmm_impl(bias, mat1, mat2, out, beta, alpha):
         triton.cdiv(M, META["BLOCK_SIZE_M"]),
         triton.cdiv(N, META["BLOCK_SIZE_N"]),
     )
+    precision = float32_dot_precision(mat1.dtype, mat2.dtype, mat1.device.type)
+    kernel = _pipeline_stage2_kernel if _pipeline_stage2_eligible(mat1, mat2, out, precision) else addmm_kernel
     with torch_device_fn.device(mat1.device):
-        addmm_kernel[grid](
+        kernel[grid](
             mat1,
             mat2,
             bias,
@@ -189,6 +216,7 @@ def _addmm_impl(bias, mat1, mat2, out, beta, alpha):
             BIAS_IS_SCALAR=bias_is_scalar,
             HAS_K=K > 0,
             IS_FP64=mat1.dtype == torch.float64,
+            FLOAT32_PRECISION=precision,
         )
     return out
 
