@@ -51,6 +51,7 @@ from .index_copy_ import index_copy, index_copy_
 from .index_put import _index_put_impl_, index_put, index_put_
 from .index_select import index_select
 from .isin import isin
+from .layernorm import layer_norm_backward
 from .linalg_cholesky import linalg_cholesky
 from .linear import linear
 from .log import log
@@ -154,6 +155,7 @@ __all__ = [
     "index_put_",
     "index_select",
     "isin",
+    "layer_norm_backward",
     "linalg_cholesky",
     "linear",
     "log",
@@ -226,7 +228,7 @@ if get_device_capability(current_device())[0] >= 3:
     from .baddbmm import baddbmm, baddbmm_out  # noqa: F401
     from .bmm import bmm  # noqa: F401
     from .gelu import gelu  # noqa: F401
-    from .mm import mm  # noqa: F401
+    from .mm import mm, mm_out  # noqa: F401
     from .tanh import tanh  # noqa: F401
 
     __all__.extend(
@@ -240,6 +242,7 @@ if get_device_capability(current_device())[0] >= 3:
             "bmm",
             "gelu",
             "mm",
+            "mm_out",
             "tanh",
         ]
     )

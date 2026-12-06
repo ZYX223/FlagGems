@@ -23,6 +23,7 @@ from triton.tools.tensor_descriptor import TensorDescriptor
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import broadcastable_to, libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
+from flag_gems.utils.matmul_precision import float32_dot_precision, matmul_dot
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,19 @@ def _prepare_bias(bias, out):
     return bias, bias.stride(0), bias.stride(1), False, False
 
 
+def _prune_fma_configs(configs, nargs, **meta):
+    precision = meta.get("FLOAT32_PRECISION", nargs.get("FLOAT32_PRECISION", "ieee"))
+    if precision != "tf32":
+        return configs
+    # This SQMMA configuration corrupts FP32 TF32 output on MUSA. It remains
+    # valid for IEEE; do not let a timing winner override numerical legality.
+    return [
+        config
+        for config in configs
+        if not (config.kwargs["BLOCK_SIZE_K"] == 32 and config.num_warps == 4)
+    ]
+
+
 @libentry()
 @libtuner(
     configs=[
@@ -85,7 +99,8 @@ def _prepare_bias(bias, out):
             num_warps=4,
         ),
     ],
-    key=["M", "N", "K"],
+    key=["M", "N", "K", "FLOAT32_PRECISION"],
+    prune_configs_by={"early_config_prune": _prune_fma_configs},
     warmup=5,
     rep=5,
 )
@@ -114,6 +129,7 @@ def addmm_kernel(
     BIAS_IS_VECTOR: tl.constexpr,
     BIAS_IS_SCALAR: tl.constexpr,
     IS_FP64: tl.constexpr = False,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     pid_m = ext.program_id(0)
     pid_n = ext.program_id(1)
@@ -141,7 +157,11 @@ def addmm_kernel(
         if IS_FP64:
             a = a.to(tl.float32)
             b = b.to(tl.float32)
-        accumulator += tl.dot(a, b, allow_tf32=False)
+        if IS_FP64:
+            accumulator += tl.dot(a, b, input_precision=FLOAT32_PRECISION)
+        else:
+            # Isolated diagnostic: same TF32 dot with explicit RNE operands.
+            accumulator += matmul_dot(a, b, input_precision=FLOAT32_PRECISION)
         a_ptrs += BLOCK_SIZE_K * stride_ak
         b_ptrs += BLOCK_SIZE_K * stride_bk
 
@@ -227,6 +247,9 @@ def addmm_fma(bias, mat1, mat2, *, beta=1, alpha=1, out=None):
             BIAS_IS_VECTOR=bias_is_vector,
             BIAS_IS_SCALAR=bias_is_scalar,
             IS_FP64=mat1.dtype == torch.float64,
+            FLOAT32_PRECISION=float32_dot_precision(
+                mat1.dtype, mat2.dtype, mat1.device.type
+            ),
         )
     return out
 
@@ -466,3 +489,39 @@ def addmm_dtype_out(bias, mat1, mat2, out_dtype, *, beta=1, alpha=1, out):
             out=out,
         )
     return addmm_fma(bias_c, mat1, mat2, alpha=alpha, beta=beta, out=out)
+
+
+# Isolated FP32 API guard. Real training beta=1 and nonempty dimensions keep
+# the complete original implementation; empty output needs no matrix kernel.
+_rne_api_original_addmm = addmm
+_rne_api_original_addmm_out = addmm_out
+
+
+def _rne_addmm_api_input(bias, mat1, mat2, out, beta):
+    valid = (mat1.ndim == mat2.ndim == 2 and mat1.shape[1] == mat2.shape[0]
+        and bias.dtype == mat1.dtype == mat2.dtype == torch.float32
+        and bias.device == mat1.device == mat2.device and bias.ndim <= 2)
+    if not valid:
+        return False, bias, None
+    shape = (mat1.shape[0], mat2.shape[1])
+    if any(x != 1 and x != y for x,y in zip(bias.shape[::-1],shape[::-1])):
+        return False, bias, None
+    if out is not None and not (out.shape == shape and out.dtype == mat1.dtype and out.device == mat1.device):
+        return False, bias, None
+    if 0 in shape:
+        return True, bias, out if out is not None else mat1.new_empty(shape)
+    # beta=0 must ignore even NaN/Inf in bias. A fresh scalar zero also avoids
+    # reading or materializing the original bias in the existing vendor kernel.
+    if beta == 0:
+        return False, bias.new_zeros(()), None
+    return False, bias, None
+
+
+def addmm(bias, mat1, mat2, *, beta=1, alpha=1):
+    done, safe_bias, value = _rne_addmm_api_input(bias, mat1, mat2, None, beta)
+    return value if done else _rne_api_original_addmm(safe_bias, mat1, mat2, beta=beta, alpha=alpha)
+
+
+def addmm_out(bias, mat1, mat2, *, beta=1, alpha=1, out=None):
+    done, safe_bias, value = _rne_addmm_api_input(bias, mat1, mat2, out, beta)
+    return value if done else _rne_api_original_addmm_out(safe_bias, mat1, mat2, beta=beta, alpha=alpha, out=out)

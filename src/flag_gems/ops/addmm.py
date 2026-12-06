@@ -22,6 +22,7 @@ from flag_gems import runtime
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import broadcastable_to, libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
+from flag_gems.utils.matmul_precision import float32_dot_precision, matmul_dot
 
 logger = logging.getLogger(__name__)
 
@@ -32,11 +33,12 @@ def _accumulate_dot(
     a,
     b,
     IS_FP64: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     if IS_FP64:
         a = a.to(tl.float32)
         b = b.to(tl.float32)
-    return accumulator + tl.dot(a, b, allow_tf32=False)
+    return accumulator + matmul_dot(a, b, input_precision=FLOAT32_PRECISION)
 
 
 @libentry()
@@ -74,6 +76,7 @@ def addmm_kernel(
     BIAS_IS_SCALAR: tl.constexpr,
     HAS_K: tl.constexpr,
     IS_FP64: tl.constexpr = False,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     pid_m = ext.program_id(0)
     pid_n = ext.program_id(1)
@@ -105,6 +108,7 @@ def addmm_kernel(
                 a,
                 b,
                 IS_FP64,
+                FLOAT32_PRECISION=FLOAT32_PRECISION,
             )
             a_ptrs += BLOCK_SIZE_K * stride_ak
             b_ptrs += BLOCK_SIZE_K * stride_bk
@@ -189,6 +193,9 @@ def _addmm_impl(bias, mat1, mat2, out, beta, alpha):
             BIAS_IS_SCALAR=bias_is_scalar,
             HAS_K=K > 0,
             IS_FP64=mat1.dtype == torch.float64,
+            FLOAT32_PRECISION=float32_dot_precision(
+                mat1.dtype, mat2.dtype, mat1.device.type
+            ),
         )
     return out
 
@@ -256,3 +263,39 @@ def addmm_dtype_out(bias, mat1, mat2, out_dtype, *, beta=1, alpha=1, out):
     # beta=0 must not read bias; otherwise cast it directly to the output dtype.
     bias_c = bias if beta == 0 else bias.to(out_dtype)
     return addmm_out(bias_c, mat1, mat2, beta=beta, alpha=alpha, out=out)
+
+
+# Isolated FP32 API guard. Real training beta=1 and nonempty dimensions keep
+# the complete original implementation; empty output needs no matrix kernel.
+_rne_api_original_addmm = addmm
+_rne_api_original_addmm_out = addmm_out
+
+
+def _rne_addmm_api_input(bias, mat1, mat2, out, beta):
+    valid = (mat1.ndim == mat2.ndim == 2 and mat1.shape[1] == mat2.shape[0]
+        and bias.dtype == mat1.dtype == mat2.dtype == torch.float32
+        and bias.device == mat1.device == mat2.device and bias.ndim <= 2)
+    if not valid:
+        return False, bias, None
+    shape = (mat1.shape[0], mat2.shape[1])
+    if any(x != 1 and x != y for x,y in zip(bias.shape[::-1],shape[::-1])):
+        return False, bias, None
+    if out is not None and not (out.shape == shape and out.dtype == mat1.dtype and out.device == mat1.device):
+        return False, bias, None
+    if 0 in shape:
+        return True, bias, out if out is not None else mat1.new_empty(shape)
+    # beta=0 must ignore even NaN/Inf in bias. A fresh scalar zero also avoids
+    # reading or materializing the original bias in the existing vendor kernel.
+    if beta == 0:
+        return False, bias.new_zeros(()), None
+    return False, bias, None
+
+
+def addmm(bias, mat1, mat2, *, beta=1, alpha=1):
+    done, safe_bias, value = _rne_addmm_api_input(bias, mat1, mat2, None, beta)
+    return value if done else _rne_api_original_addmm(safe_bias, mat1, mat2, beta=beta, alpha=alpha)
+
+
+def addmm_out(bias, mat1, mat2, *, beta=1, alpha=1, out=None):
+    done, safe_bias, value = _rne_addmm_api_input(bias, mat1, mat2, out, beta)
+    return value if done else _rne_api_original_addmm_out(safe_bias, mat1, mat2, beta=beta, alpha=alpha, out=out)

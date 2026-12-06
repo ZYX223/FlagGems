@@ -28,6 +28,7 @@ from flag_gems.utils import libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
 from flag_gems.utils.device_info import get_device_capability, get_sm_count
 from flag_gems.utils.libentry import LibTuner
+from flag_gems.utils.matmul_precision import float32_dot_precision, matmul_dot
 from flag_gems.utils.triton_version_utils import HAS_TLE, HAS_TLE_DEVICE_MESH
 
 logger = logging.getLogger(__name__)
@@ -223,6 +224,7 @@ def mm_kernel_general(
     GROUP_M: tl.constexpr,
     USE_TMA: tl.constexpr,
     IS_FP64: tl.constexpr = False,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     # matrix multiplication
     pid = ext.program_id(0)
@@ -279,9 +281,11 @@ def mm_kernel_general(
             a = a_desc.load([offset_am.to(tl.int32), offset_k.to(tl.int32)])
             b = b_desc.load([offset_k.to(tl.int32), offset_bn.to(tl.int32)])
             if IS_FP64:
-                acc += tl.dot(a, b, allow_tf32=False)
+                acc += matmul_dot(a, b, input_precision=FLOAT32_PRECISION)
             else:
-                acc += tl.dot(a, b, out_dtype=tl.float32, allow_tf32=False)
+                acc += matmul_dot(
+                    a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION
+                )
             offset_k += BLOCK_K
 
         acc = acc.to(a_desc.dtype)
@@ -309,9 +313,11 @@ def mm_kernel_general(
                 a = a.to(C.dtype.element_ty)
                 b = b.to(C.dtype.element_ty)
             if IS_FP64:
-                acc += tl.dot(a, b, allow_tf32=False)
+                acc += matmul_dot(a, b, input_precision=FLOAT32_PRECISION)
             else:
-                acc += tl.dot(a, b, out_dtype=tl.float32, allow_tf32=False)
+                acc += matmul_dot(
+                    a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION
+                )
 
         # loop peeling
         rk = (prev_multiple + tl.arange(0, BLOCK_K)).to(tl.int64)
@@ -330,9 +336,11 @@ def mm_kernel_general(
             a = a.to(C.dtype.element_ty)
             b = b.to(C.dtype.element_ty)
         if IS_FP64:
-            acc += tl.dot(a, b, allow_tf32=False)
+            acc += matmul_dot(a, b, input_precision=FLOAT32_PRECISION)
         else:
-            acc += tl.dot(a, b, out_dtype=tl.float32, allow_tf32=False)
+            acc += matmul_dot(
+                a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION
+            )
 
         acc = acc.to(C.dtype.element_ty)
         # rematerialize rm and rn to save registers
@@ -444,6 +452,7 @@ def mm_kernel_general_host_tma(
     B_ROW_MAJOR: tl.constexpr,
     dtype: tl.constexpr,
     enable_warp_specialization=True,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     pid = tl.program_id(0)
     grid_m = tl.cdiv(M, BLOCK_M)
@@ -475,9 +484,13 @@ def mm_kernel_general_host_tma(
             b = tl.trans(b_t)
 
         if a_desc.dtype == tl.float16 or a_desc.dtype == tl.bfloat16:
-            accumulator = tl.dot(a, b, acc=accumulator, allow_tf32=False)
+            accumulator = matmul_dot(
+                a, b, acc=accumulator, input_precision=FLOAT32_PRECISION
+            )
         else:
-            accumulator = tl.dot(a, b, acc=accumulator, input_precision="tf32x3")
+            accumulator = matmul_dot(
+                a, b, acc=accumulator, input_precision=FLOAT32_PRECISION
+            )
 
     c = accumulator.to(c_desc.dtype)
     c_desc.store([offset_am, offset_bn], c)
@@ -596,6 +609,11 @@ def general_mm(a, b, c, M, N, K, op_name="mm"):
                 A_ROW_MAJOR=a_row_major,
                 B_ROW_MAJOR=b_row_major,
                 dtype=dtype_str,
+                FLOAT32_PRECISION=(
+                    float32_dot_precision(a.dtype, b.dtype, a.device.type)
+                    if op_name == "mm"
+                    else ("tf32x3" if a.dtype == torch.float32 else "ieee")
+                ),
             )
     else:
 
@@ -629,6 +647,11 @@ def general_mm(a, b, c, M, N, K, op_name="mm"):
                 GROUP_M=8,
                 USE_TMA=use_device_tma,
                 IS_FP64=a.dtype == torch.float64,
+                FLOAT32_PRECISION=(
+                    float32_dot_precision(a.dtype, b.dtype, a.device.type)
+                    if op_name == "mm"
+                    else "ieee"
+                ),
             )
     return c
 
@@ -649,6 +672,7 @@ def mm_kernel_tma_transposed_splitk_partials(
     BLOCK_K: tl.constexpr,
     SPLIT_K: tl.constexpr,
     B_ROW_MAJOR: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     tile_id = tl.program_id(0)
     split_id = tl.program_id(1)
@@ -671,11 +695,8 @@ def mm_kernel_tma_transposed_splitk_partials(
             b_t = tl.trans(b_desc.load([offset_k, offset_n]))
         else:
             b_t = b_desc.load([offset_n, offset_k])
-        accumulator_t = tl.dot(
-            b_t,
-            tl.trans(a),
-            acc=accumulator_t,
-            allow_tf32=False,
+        accumulator_t = matmul_dot(
+            b_t, tl.trans(a), acc=accumulator_t, input_precision=FLOAT32_PRECISION
         )
 
     rows = offset_m + tl.arange(0, BLOCK_M)
@@ -706,6 +727,7 @@ def mm_kernel_tma_transposed_direct(
     BLOCK_K: tl.constexpr,
     N_MAJOR: tl.constexpr,
     B_ROW_MAJOR: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     tile_id = tl.program_id(0)
     grid_m = tl.cdiv(M, BLOCK_M)
@@ -727,11 +749,8 @@ def mm_kernel_tma_transposed_direct(
             b_t = tl.trans(b_desc.load([offset_k, offset_n]))
         else:
             b_t = b_desc.load([offset_n, offset_k])
-        accumulator_t = tl.dot(
-            b_t,
-            tl.trans(a),
-            acc=accumulator_t,
-            allow_tf32=False,
+        accumulator_t = matmul_dot(
+            b_t, tl.trans(a), acc=accumulator_t, input_precision=FLOAT32_PRECISION
         )
 
     rows = offset_m + tl.arange(0, BLOCK_M)
@@ -1112,6 +1131,7 @@ def tma_transposed_direct_tuned_mm(a, b, c, M, N, K):
             c.stride(0),
             c.stride(1),
             B_ROW_MAJOR=b_row_major,
+            FLOAT32_PRECISION=float32_dot_precision(a.dtype, b.dtype, a.device.type),
         )
     return c
 
@@ -1156,6 +1176,7 @@ def tma_transposed_mm(a, b, c, M, N, K, config, reduce_block=None):
             B_ROW_MAJOR=b_row_major,
             num_warps=num_warps,
             num_stages=num_stages,
+            FLOAT32_PRECISION=float32_dot_precision(a.dtype, b.dtype, a.device.type),
         )
         if reduce_block is None:
             reduce_block = 256 if split_k == 8 else 512
@@ -1415,6 +1436,7 @@ def _mm_kernel_splitk(
     BLOCK_K: tl.constexpr,
     SPLIT_K: tl.constexpr,
     STORE_PARTIALS: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     tile_m: tl.constexpr = 16 if BLOCK_M < 16 else BLOCK_M
     tile_n: tl.constexpr = 16 if BLOCK_N < 16 else BLOCK_N
@@ -1450,7 +1472,7 @@ def _mm_kernel_splitk(
             mask=(offs_k[:, None] < K) & (offs_bn[None, :] < N),
             other=0.0,
         )
-        acc += tl.dot(a, b, out_dtype=tl.float32, allow_tf32=False)
+        acc += matmul_dot(a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION)
 
     offs_cm = offset_am + tl.arange(0, tile_m)
     offs_cn = offset_bn + tl.arange(0, tile_n)
@@ -1664,6 +1686,11 @@ def splitk_mm(a, b, c, M, N, K, op_name="mm"):
             c.stride(1),
             0,
             STORE_PARTIALS=False,
+            FLOAT32_PRECISION=(
+                float32_dot_precision(a.dtype, b.dtype, a.device.type)
+                if op_name == "mm"
+                else "ieee"
+            ),
         )
     return c
 
@@ -1707,6 +1734,11 @@ def splitk_mm_two_step(a, b, c, M, N, K, op_name="mm"):
             partials.stride(0),
             SPLIT_K=split_k,
             STORE_PARTIALS=True,
+            FLOAT32_PRECISION=(
+                float32_dot_precision(a.dtype, b.dtype, a.device.type)
+                if op_name == "mm"
+                else "ieee"
+            ),
         )
         if c.is_contiguous():
             mm_kernel_tma_splitk_reduce[reduce_grid](

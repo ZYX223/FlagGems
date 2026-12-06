@@ -22,8 +22,12 @@ from triton.tools.tensor_descriptor import TensorDescriptor
 
 from flag_gems import runtime
 from flag_gems.runtime import torch_device_fn
+from functools import cached_property
+
 from flag_gems.utils import libentry, libtuner
+from flag_gems.utils.libentry import LibTuner
 from flag_gems.utils import triton_lang_extension as ext
+from flag_gems.utils.matmul_precision import float32_dot_precision, matmul_dot
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +98,7 @@ def mm_kernel(
     BLOCK_K: tl.constexpr,
     GROUP_M: tl.constexpr,
     IS_FP64: tl.constexpr = False,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     # matrix multiplication
     pid = ext.program_id(0)
@@ -126,9 +131,9 @@ def mm_kernel(
             a = a.to(C.dtype.element_ty)
             b = b.to(C.dtype.element_ty)
         if IS_FP64:
-            acc += tl.dot(a, b, allow_tf32=False)
+            acc += tl.dot(a, b, input_precision=FLOAT32_PRECISION)
         else:
-            acc += tl.dot(a, b, out_dtype=tl.float32, allow_tf32=False)
+            acc += matmul_dot(a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION)
 
     # loop peeling
     rk = (prev_multiple + tl.arange(0, BLOCK_K)).to(tl.int64)
@@ -143,9 +148,9 @@ def mm_kernel(
         a = a.to(C.dtype.element_ty)
         b = b.to(C.dtype.element_ty)
     if IS_FP64:
-        acc += tl.dot(a, b, allow_tf32=False)
+        acc += tl.dot(a, b, input_precision=FLOAT32_PRECISION)
     else:
-        acc += tl.dot(a, b, out_dtype=tl.float32, allow_tf32=False)
+        acc += matmul_dot(a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION)
 
     acc = acc.to(C.dtype.element_ty)
     # rematerialize rm and rn to save registers
@@ -230,6 +235,126 @@ def get_higher_dtype(a, b):
             return a
 
 
+# Project candidate: same arithmetic, separate FP32 TF32 pipeline configuration.
+_pipeline_stage2_kernel = libentry()(libtuner(
+    configs=[triton.Config({"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_K": 64}, num_warps=4, num_stages=2)],
+    key=["M", "N", "K", "stride_am", "stride_bk"],
+    strategy=["align32", "align32", "align32", "align32", "align32"],
+    warmup=5, rep=5,
+)(mm_kernel.jit_function))
+
+
+def _pipeline_stage2_eligible(a, b, out, precision):
+    # Keep narrow/underfilled output grids on the original tuner.
+    # The isolated candidate requires at least 64 64x64 output tiles;
+    # this conservative measured-region hypothesis is qualified separately.
+    return (a.dtype == b.dtype == out.dtype == torch.float32
+            and precision == "tf32"
+            and a.shape[0] > 0 and a.shape[1] > 0 and b.shape[1] >= 64
+            and ((a.shape[0] + 63) // 64) * ((b.shape[1] + 63) // 64) >= 64)
+
+
+class _LongKFixedTileTuner(LibTuner.get("default")):
+    # Fixed candidates must not be altered by process-wide auto block sizing.
+    @cached_property
+    def cache_key(self):
+        # Config and benchmark rows from auto-adjusting tuners are not reusable.
+        return super().cache_key + "_fixed_longk_tiles_v1"
+
+    def _bench(self, *args, config, **meta):
+        from triton import knobs as _knobs
+        from triton.runtime.errors import OutOfResources, PTXASError
+        from triton.compiler.errors import CompileTimeAssertionFailure
+        verbose = _knobs.autotuning.print
+        if verbose:
+            print(f'Autotuning kernel {self.base_fn.__name__} with config {config}')
+        conflicts = meta.keys() & config.kwargs.keys()
+        if conflicts:
+            raise ValueError(f"Conflicting meta-parameters: {', '.join(conflicts)}. Make sure that you don't re-define auto-tuned symbols.")
+        current = dict(meta, **config.all_kwargs())
+        meta_key = tuple(sorted(current.items()))
+        if meta_key in self.seen_tuned_metas:
+            return self.seen_tuned_metas[meta_key]
+        full_nargs = {**self.nargs, **current}
+
+        def kernel_call():
+            if config.pre_hook:
+                config.pre_hook(full_nargs)
+            self.pre_hook(full_nargs)
+            try:
+                self.fn.run(*args, **current)
+            except Exception as e:
+                try:
+                    self.post_hook(full_nargs, exception=e)
+                finally:
+                    raise
+            self.post_hook(full_nargs, exception=None)
+        try:
+            rett = self.do_bench(kernel_call, quantiles=(0.5, 0.2, 0.8))
+        except (OutOfResources, CompileTimeAssertionFailure, PTXASError) as e:
+            if verbose:
+                print(f'Autotuning failed with {e}')
+            rett = [float('inf'), float('inf'), float('inf')]
+        self.seen_tuned_metas[meta_key] = rett
+        return rett
+
+
+# Reuse the existing FP32/RNE dot kernel with a bounded reduction span.
+# The outer accumulation is FP32; one scratch output is reused for all spans.
+_longk_segment_kernel = libentry()(libtuner(
+    configs=[
+        triton.Config(
+            {"BLOCK_M": 64, "BLOCK_N": block_n, "BLOCK_K": 64},
+            num_warps=4, num_stages=2, num_ctas=1,
+        )
+        for block_n in (64, 32)
+    ],
+    key=[
+        "M", "N", "K", "stride_am", "stride_ak", "stride_bk", "stride_bn",
+        "stride_cm", "stride_cn", "FLOAT32_PRECISION",
+    ],
+    strategy="default", policy=_LongKFixedTileTuner, warmup=5, rep=5,
+)(mm_kernel.jit_function))
+
+
+def _longk_stream_eligible(a, b, out, precision):
+    return (
+        a.ndim == b.ndim == out.ndim == 2
+        and a.shape[1] == b.shape[0]
+        and a.shape[0] > 0 and b.shape[1] > 1 and a.shape[1] > 4096
+        and out.shape == (a.shape[0], b.shape[1])
+        and a.dtype == b.dtype == out.dtype == torch.float32
+        and a.device == b.device == out.device and precision == "tf32"
+        and not any(t.is_neg() or t.is_conj() for t in (a, b, out))
+        and torch._debug_has_internal_overlap(out) == 0
+        and not torch._C._overlaps(out, a)
+        and not torch._C._overlaps(out, b)
+    )
+
+
+def _longk_stream_mm(a, b, out):
+    M, K = a.shape
+    N = b.shape[1]
+    scratch = torch.empty((M, N), device=a.device, dtype=torch.float32)
+    grid = lambda meta: (
+        triton.cdiv(M, meta["BLOCK_M"]) * triton.cdiv(N, meta["BLOCK_N"]),
+    )
+    with torch_device_fn.device(a.device):
+        out.zero_()
+        for begin in range(0, K, 4096):
+            end = min(begin + 4096, K)
+            av, bv = a[:, begin:end], b[begin:end, :]
+            _longk_segment_kernel[grid](
+                av, bv, scratch, M, N, end - begin,
+                av.stride(0), av.stride(1), bv.stride(0), bv.stride(1),
+                scratch.stride(0), scratch.stride(1),
+                dtype="float32", GROUP_M=8, IS_FP64=False,
+                FLOAT32_PRECISION="tf32",
+            )
+            out.add_(scratch)
+    return out
+
+
 def mm_fma(a, b):
     logger.debug("GEMS_MTHREADS MM_FMA")
     device = a.device
@@ -249,8 +374,12 @@ def mm_fma(a, b):
     grid = lambda META: (
         triton.cdiv(M, META["BLOCK_M"]) * triton.cdiv(N, META["BLOCK_N"]),
     )
+    precision = float32_dot_precision(a.dtype, b.dtype, a.device.type)
+    if _longk_stream_eligible(a, b, c, precision):
+        return _longk_stream_mm(a, b, c)
+    kernel = _pipeline_stage2_kernel if _pipeline_stage2_eligible(a, b, c, precision) else mm_kernel
     with torch_device_fn.device(a.device):
-        mm_kernel[grid](
+        kernel[grid](
             a,
             b,
             c,
@@ -266,6 +395,7 @@ def mm_fma(a, b):
             dtype=str(a.dtype).split(".")[-1],
             GROUP_M=8,
             IS_FP64=a.dtype == torch.float64,
+            FLOAT32_PRECISION=precision,
         )
     return c
 
@@ -311,8 +441,12 @@ def mm_out(a, b, *, out):
     grid = lambda META: (
         triton.cdiv(M, META["BLOCK_M"]) * triton.cdiv(N, META["BLOCK_N"]),
     )
+    precision = float32_dot_precision(a.dtype, b.dtype, a.device.type)
+    if _longk_stream_eligible(a, b, c, precision):
+        return _longk_stream_mm(a, b, c)
+    kernel = _pipeline_stage2_kernel if _pipeline_stage2_eligible(a, b, c, precision) else mm_kernel
     with torch_device_fn.device(a.device):
-        mm_kernel[grid](
+        kernel[grid](
             a,
             b,
             c,
@@ -328,6 +462,7 @@ def mm_out(a, b, *, out):
             dtype=str(a.dtype).split(".")[-1],
             GROUP_M=8,
             IS_FP64=a.dtype == torch.float64,
+            FLOAT32_PRECISION=precision,
         )
     return c
 
@@ -444,3 +579,35 @@ def mm(a, b):
         )
     else:
         return mm_fma(a, b)
+
+
+# Isolated qualification fix: never launch a peeled matrix kernel for K=0.
+# Only valid, same-device FP32 empty dimensions are handled here. Every
+# nonempty input and unsupported API combination retains the original path.
+_rne_empty_original_mm = mm
+_rne_empty_original_mm_out = mm_out
+
+
+def _rne_empty_matrix_result(a, b, out=None):
+    if not (a.ndim == b.ndim == 2 and a.shape[1] == b.shape[0]
+            and a.device == b.device and a.dtype == b.dtype == torch.float32):
+        return None
+    M, K = a.shape
+    N = b.shape[1]
+    if M != 0 and K != 0 and N != 0:
+        return None
+    if out is not None:
+        if not (out.shape == (M, N) and out.dtype == a.dtype and out.device == a.device):
+            return None
+        return out.zero_() if K == 0 else out
+    return a.new_zeros((M, N)) if K == 0 else a.new_empty((M, N))
+
+
+def mm(a, b):
+    empty = _rne_empty_matrix_result(a, b)
+    return _rne_empty_original_mm(a, b) if empty is None else empty
+
+
+def mm_out(a, b, *, out):
+    empty = _rne_empty_matrix_result(a, b, out)
+    return _rne_empty_original_mm_out(a, b, out=out) if empty is None else empty

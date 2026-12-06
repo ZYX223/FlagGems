@@ -23,6 +23,7 @@ from flag_gems.runtime import torch_device_fn
 from flag_gems.runtime.backend._metax import heuristics_config_utils as _hcu
 from flag_gems.utils import broadcastable_to, libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
+from flag_gems.utils.matmul_precision import float32_dot_precision, matmul_dot
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +66,7 @@ def addmm_kernel(
     UPGRADE_C_OFFS: tl.constexpr,
     BIAS_IS_VECTOR: tl.constexpr,
     BIAS_IS_SCALAR: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     if UPGRADE:
         pid = ext.program_id(0)
@@ -104,7 +106,7 @@ def addmm_kernel(
             mask=(offs_k[:, None] < K - k * BLOCK_SIZE_K) & (offs_n[None, :] < N),
             other=0.0,
         )
-        accumulator += tl.dot(a, b, allow_tf32=False)
+        accumulator += matmul_dot(a, b, input_precision=FLOAT32_PRECISION)
         a_ptrs += BLOCK_SIZE_K * stride_ak
         b_ptrs += BLOCK_SIZE_K * stride_bk
 
@@ -315,6 +317,9 @@ def _addmm_impl(bias, mat1, mat2, out, beta, alpha):
                 GROUP_M=8,
                 BIAS_IS_VECTOR=bias_is_vector,
                 BIAS_IS_SCALAR=bias_is_scalar,
+                FLOAT32_PRECISION=float32_dot_precision(
+                    mat1.dtype, mat2.dtype, mat1.device.type
+                ),
             )
         return out
     except RuntimeError as e:
