@@ -23,6 +23,7 @@ from triton.tools.tensor_descriptor import TensorDescriptor
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import broadcastable_to, libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
+from flag_gems.utils.matmul_precision import float32_dot_precision, matmul_dot
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +115,7 @@ def addmm_kernel(
     BIAS_IS_VECTOR: tl.constexpr,
     BIAS_IS_SCALAR: tl.constexpr,
     IS_FP64: tl.constexpr = False,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     pid_m = ext.program_id(0)
     pid_n = ext.program_id(1)
@@ -141,7 +143,7 @@ def addmm_kernel(
         if IS_FP64:
             a = a.to(tl.float32)
             b = b.to(tl.float32)
-        accumulator += tl.dot(a, b, allow_tf32=False)
+        accumulator += matmul_dot(a, b, input_precision=FLOAT32_PRECISION)
         a_ptrs += BLOCK_SIZE_K * stride_ak
         b_ptrs += BLOCK_SIZE_K * stride_bk
 
@@ -227,6 +229,9 @@ def addmm_fma(bias, mat1, mat2, *, beta=1, alpha=1, out=None):
             BIAS_IS_VECTOR=bias_is_vector,
             BIAS_IS_SCALAR=bias_is_scalar,
             IS_FP64=mat1.dtype == torch.float64,
+            FLOAT32_PRECISION=float32_dot_precision(
+                mat1.dtype, mat2.dtype, mat1.device.type
+            ),
         )
     return out
 

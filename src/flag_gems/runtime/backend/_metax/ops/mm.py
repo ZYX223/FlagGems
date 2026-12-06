@@ -26,6 +26,7 @@ from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
 from flag_gems.utils.device_info import get_l2_cache_size, get_sm_count
+from flag_gems.utils.matmul_precision import float32_dot_precision, matmul_dot
 
 logger = logging.getLogger(__name__)
 EXPAND_CONFIG_FILENAME = os.path.normpath(
@@ -158,6 +159,7 @@ def mm_kernel(
     UPGRADE_A_OFFS: tl.constexpr,
     UPGRADE_B_OFFS: tl.constexpr,
     UPGRADE_C_OFFS: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     # matrix multiplication
     if UPGRADE:
@@ -219,12 +221,8 @@ def mm_kernel(
         if a.dtype != b.dtype:
             a = a.to(C.dtype.element_ty)
             b = b.to(C.dtype.element_ty)
-        acc = tl.dot(
-            a,
-            b,
-            acc,
-            out_dtype=dot_out_dtype,
-            allow_tf32=False,
+        acc = matmul_dot(
+            a, b, acc, out_dtype=dot_out_dtype, input_precision=FLOAT32_PRECISION
         )
         A += BLOCK_K * stride_ak
         B += BLOCK_K * stride_bk
@@ -276,6 +274,7 @@ def mm_kernel_nn(
     EVEN_M: tl.constexpr,
     EVEN_N: tl.constexpr,
     EVEN_K: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     pid = tl.program_id(0)
     grid_m = tl.cdiv(M, BLOCK_M)
@@ -314,7 +313,9 @@ def mm_kernel_nn(
         if a.dtype != b.dtype:
             a = a.to(C.dtype.element_ty)
             b = b.to(C.dtype.element_ty)
-        acc = tl.dot(a, b, acc, out_dtype=tl.float32, allow_tf32=False)
+        acc = matmul_dot(
+            a, b, acc, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION
+        )
         a_ptrs += BLOCK_K
         b_ptrs += BLOCK_K * N
 
@@ -357,6 +358,7 @@ def mm_kernel_nt(
     EVEN_M: tl.constexpr,
     EVEN_N: tl.constexpr,
     EVEN_K: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     pid = tl.program_id(0)
     grid_m = tl.cdiv(M, BLOCK_M)
@@ -395,7 +397,9 @@ def mm_kernel_nt(
         if a.dtype != b.dtype:
             a = a.to(C.dtype.element_ty)
             b = b.to(C.dtype.element_ty)
-        acc = tl.dot(a, b, acc, out_dtype=tl.float32, allow_tf32=False)
+        acc = matmul_dot(
+            a, b, acc, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION
+        )
         a_ptrs += BLOCK_K
         b_ptrs += BLOCK_K
 
@@ -683,6 +687,7 @@ def mm_kernel_splitk(
     BLOCK_N: tl.constexpr,
     BLOCK_K: tl.constexpr,
     SPLIT_K: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     pid = tl.program_id(0)
     pid_k = tl.program_id(1)
@@ -712,7 +717,7 @@ def mm_kernel_splitk(
             mask=(offsets_k[:, None] < K) & (offsets_n[None, :] < N),
             other=0.0,
         )
-        acc += tl.dot(a, b, out_dtype=tl.float32, allow_tf32=False)
+        acc += matmul_dot(a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION)
 
     c_ptrs = C + offsets_m[:, None] * stride_cm + offsets_n[None, :] * stride_cn
     mask = (offsets_m < M)[:, None] & (offsets_n < N)[None, :]
@@ -738,6 +743,7 @@ def splitk_mm(a, b, c, M, N, K):
             b.stride(1),
             c.stride(0),
             c.stride(1),
+            FLOAT32_PRECISION=float32_dot_precision(a.dtype, b.dtype, a.device.type),
         )
     return c
 
@@ -767,6 +773,7 @@ def mm_kernel_splitk_partial(
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_K: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     pid = tl.program_id(0)
     pid_k = tl.program_id(1)
@@ -796,7 +803,7 @@ def mm_kernel_splitk_partial(
             mask=(offsets_k[:, None] < K) & (offsets_n[None, :] < N),
             other=0.0,
         )
-        acc += tl.dot(a, b, out_dtype=tl.float32, allow_tf32=False)
+        acc += matmul_dot(a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION)
 
     p_ptrs = P + pid_k * M * N + offsets_m[:, None] * N + offsets_n[None, :]
     mask = (offsets_m < M)[:, None] & (offsets_n < N)[None, :]
@@ -869,6 +876,7 @@ def mm_kernel_small_n_dot_partial(
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_K: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     pid = tl.program_id(0)
     pid_k = tl.program_id(1)
@@ -896,7 +904,7 @@ def mm_kernel_small_n_dot_partial(
             mask=(offsets_k[:, None] < K) & (offsets_n[None, :] < N),
             other=0.0,
         )
-        acc += tl.dot(a, b, out_dtype=tl.float32, allow_tf32=False)
+        acc += matmul_dot(a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION)
 
     p_offsets = pid_k * M * N + offsets_m[:, None] * N + offsets_n[None, :]
     mask = (offsets_m < M)[:, None] & (offsets_n < N)[None, :]
@@ -1111,6 +1119,7 @@ def _launch_splitk_mm_two_step(a, b, c, M, N, K, split_k):
             b.stride(0),
             b.stride(1),
             SPLIT_K=split_k,
+            FLOAT32_PRECISION=float32_dot_precision(a.dtype, b.dtype, a.device.type),
         )
         _launch_splitk_reduce(partials, c, M, N, split_k)
     return c
@@ -1166,6 +1175,9 @@ def small_n_mm(a, b, c, M, N, K):
                 BLOCK_N=_SMALL_N_DOT_BLOCK_N,
                 BLOCK_K=block_k,
                 num_warps=num_warps,
+                FLOAT32_PRECISION=float32_dot_precision(
+                    a.dtype, b.dtype, a.device.type
+                ),
             )
         _launch_splitk_reduce(partials, c, M, N, split_k)
     return c
@@ -1209,6 +1221,7 @@ def general_mm(a, b, c, M, N, K):
             c.stride(1),
             dot_out_dtype=dot_out_dtype,
             GROUP_M=8,
+            FLOAT32_PRECISION=float32_dot_precision(a.dtype, b.dtype, a.device.type),
         )
     return c
 
@@ -1217,15 +1230,16 @@ def general_mm_nn(a, b, c, M, N, K):
     grid = lambda META: (
         triton.cdiv(M, META["BLOCK_M"]) * triton.cdiv(N, META["BLOCK_N"]),
     )
+    precision = float32_dot_precision(a.dtype, b.dtype, a.device.type)
+    kernel = mm_kernel_nn
+    if (a.dtype == b.dtype == c.dtype == torch.float32
+            and precision == "tf32" and M >= 128 and N >= 128 and K >= 128):
+        a = _round_matrix_rne(a)
+        b = _round_matrix_rne(b)
+        kernel = mm_kernel_nn_prequant
     with torch_device_fn.device(a.device):
-        mm_kernel_nn[grid](
-            a,
-            b,
-            c,
-            M,
-            N,
-            K,
-            GROUP_M=8,
+        kernel[grid](
+            a, b, c, M, N, K, GROUP_M=8, FLOAT32_PRECISION=precision,
         )
     return c
 
@@ -1243,6 +1257,7 @@ def general_mm_nt(a, b, c, M, N, K):
             N,
             K,
             GROUP_M=8,
+            FLOAT32_PRECISION=float32_dot_precision(a.dtype, b.dtype, a.device.type),
         )
     return c
 
@@ -1493,3 +1508,222 @@ def mm_out(a, b, *, out):
     if nt_scenario:
         return general_mm_nt(a, b, c, M, N, K)
     return general_mm(a, b, c, M, N, K)
+
+
+
+
+# Isolated long-K FP32 candidate: keep original public behavior outside this scope.
+_SPLITK_STAGE2_PARTITIONS = 4
+_SPLITK_STAGE2_WORKSPACE_BYTES = 64 * 1024 * 1024
+_splitk_stage2_original_mm = mm
+
+
+def _splitk_stage2_eligible(a, b):
+    if a.ndim != 2 or b.ndim != 2:
+        return False
+    M, K = a.shape
+    if K != b.shape[0] or a.device != b.device:
+        return False
+    N = b.shape[1]
+    return (
+        a.dtype == torch.float32 and b.dtype == torch.float32
+        and M > 0 and N >= 128 and K >= 4096
+        and (N <= 512 or K >= 64 * N)
+        and a.stride(0) == 1 and a.stride(1) >= M
+        and b.stride(1) == 1 and b.stride(0) >= N
+        and _SPLITK_STAGE2_PARTITIONS * M * N * 4 <= _SPLITK_STAGE2_WORKSPACE_BYTES
+        and float32_dot_precision(a.dtype, b.dtype, a.device.type) == "tf32"
+    )
+
+
+def _splitk_stage2_mm(a, b):
+    a = _round_matrix_rne(a.t()).t()
+    b = _round_matrix_rne(b)
+    M, K = a.shape
+    N = b.shape[1]
+    output = torch.empty((M, N), device=a.device, dtype=torch.float32)
+    return _launch_splitk_mm_two_step_prequant(a, b, output, M, N, K, split_k=_SPLITK_STAGE2_PARTITIONS)
+
+
+def mm(a, b):
+    if _splitk_stage2_eligible(a, b):
+        return _splitk_stage2_mm(a, b)
+    return _splitk_stage2_original_mm(a, b)
+
+
+# Isolated stage2 helper; rounded operand values preserve the original TF32 math.
+from flag_gems.runtime.backend._metax.ops.addmm import _round_matrix_rne
+
+@libentry()
+@libtuner(
+    configs=runtime.get_tuned_config("mm_splitk_two_step") + [
+        triton.Config({"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_K": 64, "pipeline": "basic"}, num_warps=4, num_stages=2),
+        triton.Config({"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 64, "pipeline": "basic"}, num_warps=4, num_stages=3),
+    ],
+    key=["M", "N", "K", "stride_am", "stride_ak", "stride_bk", "stride_bn", "SPLIT_K", "FLOAT32_PRECISION"],
+    strategy="default",
+    prune_configs_by={"early_config_prune": _prune_mm_splitk_two_step_configs},
+    flagtune_op_name="mm",
+    flagtune_expand_op_name="mm_splitk_two_step",
+    flagtune_yaml_path=EXPAND_CONFIG_FILENAME,
+)
+@triton.jit
+def mm_kernel_splitk_partial_prequant(
+    A,
+    B,
+    P,
+    M,
+    N,
+    K,
+    stride_am,
+    stride_ak,
+    stride_bk,
+    stride_bn,
+    SPLIT_K: tl.constexpr,
+    BLOCK_M: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    BLOCK_K: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
+):
+    pid = tl.program_id(0)
+    pid_k = tl.program_id(1)
+
+    grid_n = tl.cdiv(N, BLOCK_N)
+    pid_m = pid // grid_n
+    pid_n = pid % grid_n
+
+    offsets_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+    offsets_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+
+    total_k_iters = tl.cdiv(K, BLOCK_K)
+    k_per_split = tl.cdiv(total_k_iters, SPLIT_K)
+    k_start = pid_k * k_per_split
+    k_end = min((pid_k + 1) * k_per_split, total_k_iters)
+
+    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
+    for k in range(k_start, k_end):
+        offsets_k = k * BLOCK_K + tl.arange(0, BLOCK_K)
+        a = tl.load(
+            A + offsets_m[:, None] * stride_am + offsets_k[None, :] * stride_ak,
+            mask=(offsets_m[:, None] < M) & (offsets_k[None, :] < K),
+            other=0.0,
+        )
+        b = tl.load(
+            B + offsets_k[:, None] * stride_bk + offsets_n[None, :] * stride_bn,
+            mask=(offsets_k[:, None] < K) & (offsets_n[None, :] < N),
+            other=0.0,
+        )
+        acc += tl.dot(a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION)
+
+    p_ptrs = P + pid_k * M * N + offsets_m[:, None] * N + offsets_n[None, :]
+    mask = (offsets_m < M)[:, None] & (offsets_n < N)[None, :]
+    tl.store(p_ptrs, acc, mask=mask)
+
+
+def _launch_splitk_mm_two_step_prequant(a, b, c, M, N, K, split_k):
+    partials = torch.empty((split_k, M, N), device=a.device, dtype=torch.float32)
+    partial_grid = lambda META: (
+        triton.cdiv(M, META["BLOCK_M"]) * triton.cdiv(N, META["BLOCK_N"]),
+        split_k,
+    )
+    with torch_device_fn.device(a.device):
+        mm_kernel_splitk_partial_prequant[partial_grid](
+            a,
+            b,
+            partials,
+            M,
+            N,
+            K,
+            a.stride(0),
+            a.stride(1),
+            b.stride(0),
+            b.stride(1),
+            SPLIT_K=split_k,
+            FLOAT32_PRECISION=float32_dot_precision(a.dtype, b.dtype, a.device.type),
+        )
+        _launch_splitk_reduce(partials, c, M, N, split_k)
+    return c
+
+
+@libentry()
+@libtuner(
+    configs=runtime.get_tuned_config("mm_nn"),
+    key=["M", "N", "K"],
+    prune_configs_by={"early_config_prune": _prune_mm_dense_configs},
+    flagtune_op_name="mm",
+    flagtune_expand_op_name="mm_nn",
+    flagtune_yaml_path=EXPAND_CONFIG_FILENAME,
+)
+@triton.heuristics(runtime.get_heuristic_config("mm"))
+@triton.heuristics(
+    {
+        "EVEN_M": lambda args: args["M"] % args["BLOCK_M"] == 0,
+        "EVEN_N": lambda args: args["N"] % args["BLOCK_N"] == 0,
+    }
+)
+@triton.jit
+def mm_kernel_nn_prequant(
+    A,
+    B,
+    C,
+    M,
+    N,
+    K,
+    BLOCK_M: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    BLOCK_K: tl.constexpr,
+    GROUP_M: tl.constexpr,
+    EVEN_M: tl.constexpr,
+    EVEN_N: tl.constexpr,
+    EVEN_K: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
+):
+    pid = tl.program_id(0)
+    grid_m = tl.cdiv(M, BLOCK_M)
+    grid_n = tl.cdiv(N, BLOCK_N)
+
+    width = GROUP_M * grid_n
+    group_id = pid // width
+    group_size = min(grid_m - group_id * GROUP_M, GROUP_M)
+    pid_m = group_id * GROUP_M + pid % group_size
+    pid_n = pid % width // group_size
+
+    rm = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+    rn = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+    if EVEN_M:
+        ram = tl.max_contiguous(tl.multiple_of(rm, BLOCK_M), BLOCK_M)
+    else:
+        ram = tl.max_contiguous(tl.multiple_of(rm % M, BLOCK_M), BLOCK_M)
+    if EVEN_N:
+        rbn = tl.max_contiguous(tl.multiple_of(rn, BLOCK_N), BLOCK_N)
+    else:
+        rbn = tl.max_contiguous(tl.multiple_of(rn % N, BLOCK_N), BLOCK_N)
+
+    rk = tl.arange(0, BLOCK_K)
+    a_ptrs = A + ram[:, None] * K + rk[None, :]
+    b_ptrs = B + rk[:, None] * N + rbn[None, :]
+    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
+
+    for k in range(0, tl.cdiv(K, BLOCK_K)):
+        if EVEN_K:
+            a = tl.load(a_ptrs)
+            b = tl.load(b_ptrs)
+        else:
+            k_remaining = K - k * BLOCK_K
+            a = tl.load(a_ptrs, mask=rk[None, :] < k_remaining, other=0.0)
+            b = tl.load(b_ptrs, mask=rk[:, None] < k_remaining, other=0.0)
+        if a.dtype != b.dtype:
+            a = a.to(C.dtype.element_ty)
+            b = b.to(C.dtype.element_ty)
+        acc = tl.dot(
+            a, b, acc, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION
+        )
+        a_ptrs += BLOCK_K
+        b_ptrs += BLOCK_K * N
+
+    c_ptrs = C + rm[:, None] * N + rn[None, :]
+    result = acc.to(C.dtype.element_ty)
+    if EVEN_M and EVEN_N:
+        tl.store(c_ptrs, result)
+    else:
+        tl.store(c_ptrs, result, mask=(rm < M)[:, None] & (rn < N)[None, :])

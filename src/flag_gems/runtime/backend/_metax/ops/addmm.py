@@ -23,21 +23,49 @@ from flag_gems.runtime import torch_device_fn
 from flag_gems.runtime.backend._metax import heuristics_config_utils as _hcu
 from flag_gems.utils import broadcastable_to, libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
+from flag_gems.utils.matmul_precision import float32_dot_precision, matmul_dot, round_tf32_rne
 
 logger = logging.getLogger(__name__)
 
 
+@triton.jit
+def _round_matrix_rne_kernel(src, dst, ROWS, COLS, S0, S1, BLOCK: tl.constexpr):
+    offsets = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    mask = offsets < ROWS * COLS
+    value = tl.load(src + (offsets // COLS) * S0 + (offsets % COLS) * S1,
+                    mask=mask, other=0.0)
+    tl.store(dst + offsets, round_tf32_rne(value), mask=mask)
+
+
+def _round_matrix_rne(x):
+    if x.numel() == 0:
+        return x
+    y = torch.empty(x.shape, device=x.device, dtype=x.dtype)
+    with torch_device_fn.device(x.device):
+        _round_matrix_rne_kernel[(triton.cdiv(x.numel(), 512),)](
+            x, y, *x.shape, *x.stride(), BLOCK=512, num_warps=4)
+    return y
+
+
+def _prune_addmm_configs(configs, named_args, **kwargs):
+    k = named_args["K"]
+    return [cfg for cfg in configs
+            if cfg.kwargs["BLOCK_SIZE_M"] != 128
+            or k % cfg.kwargs["BLOCK_SIZE_K"] == 0]
+
+
 @libentry()
 @libtuner(
-    configs=runtime.get_tuned_config("addmm"),
+    configs=runtime.get_tuned_config("addmm") + [triton.Config({"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 64, "BLOCK_SIZE_K": 32}, num_warps=4, num_stages=2)],
+    prune_configs_by={"early_config_prune": _prune_addmm_configs},
     key=["M", "N", "K", "stride_am", "stride_bk"],
-    strategy=["align32", "align32", "align32", "align32", "align32"],
+    strategy=["align32", "align32", "default", "align32", "align32"],
     warmup=5,
     rep=10,
 )
 @triton.heuristics(_hcu.HEURISTICS_CONFIGS["addmm"])
 @triton.jit(do_not_specialize=["alpha", "beta"])
-def addmm_kernel(
+def addmm_kernel_prequant(
     a_ptr,
     b_ptr,
     i_ptr,
@@ -65,6 +93,8 @@ def addmm_kernel(
     UPGRADE_C_OFFS: tl.constexpr,
     BIAS_IS_VECTOR: tl.constexpr,
     BIAS_IS_SCALAR: tl.constexpr,
+    INPUTS_RNE: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     if UPGRADE:
         pid = ext.program_id(0)
@@ -104,7 +134,10 @@ def addmm_kernel(
             mask=(offs_k[:, None] < K - k * BLOCK_SIZE_K) & (offs_n[None, :] < N),
             other=0.0,
         )
-        accumulator += tl.dot(a, b, allow_tf32=False)
+        if INPUTS_RNE:
+            accumulator += tl.dot(a, b, input_precision=FLOAT32_PRECISION)
+        else:
+            accumulator += matmul_dot(a, b, input_precision=FLOAT32_PRECISION)
         a_ptrs += BLOCK_SIZE_K * stride_ak
         b_ptrs += BLOCK_SIZE_K * stride_bk
 
@@ -133,6 +166,137 @@ def addmm_kernel(
             bias_tile = tl.load(i_ptrs, mask=mask, other=0.0)
         result = accumulator * alpha + bias_tile.to(accumulator.dtype) * beta
     tl.store(c_ptrs, result.to(c_ptr.dtype.element_ty), mask=mask)
+
+
+# FP32 TF32-only tuning table; original device body and fallback policy retained.
+def _addmm_tuning_configs():
+    # Keep one stable database column set across old and added tile choices.
+    # Copy first: the runtime table and non-TF32 selector remain untouched.
+    import copy
+    configs = copy.deepcopy(runtime.get_tuned_config("addmm") + [
+        triton.Config({"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 64, "BLOCK_SIZE_K": 32}, num_warps=4, num_stages=2),
+        triton.Config({"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 32, "pipeline": "basic"}, num_warps=8, num_stages=2),
+        triton.Config({"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 32, "pipeline": "basic"}, num_warps=8, num_stages=3),
+        triton.Config({"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 32, "pipeline": "basic"}, num_warps=4, num_stages=3),
+    ])
+    for config in configs:
+        config.kwargs.setdefault("pipeline", "basic")
+    return configs
+
+
+@libentry()
+@libtuner(
+    configs=_addmm_tuning_configs(),
+    prune_configs_by={"early_config_prune": _prune_addmm_configs},
+    key=["M", "N", "K", "stride_am", "stride_ak", "stride_bk", "stride_bn", "stride_im", "stride_in", "stride_cm", "stride_cn", "BIAS_IS_VECTOR", "BIAS_IS_SCALAR", "FLOAT32_PRECISION"],
+    strategy="default",
+    warmup=5,
+    rep=10,
+)
+@triton.heuristics(_hcu.HEURISTICS_CONFIGS["addmm"])
+@triton.jit(do_not_specialize=["alpha", "beta"])
+def addmm_kernel_prequant_tuned(
+    a_ptr,
+    b_ptr,
+    i_ptr,
+    c_ptr,
+    alpha,
+    beta,
+    M,
+    N,
+    K,
+    stride_am,
+    stride_ak,
+    stride_bk,
+    stride_bn,
+    stride_im,
+    stride_in,
+    stride_cm,
+    stride_cn,
+    BLOCK_SIZE_M: tl.constexpr,
+    BLOCK_SIZE_N: tl.constexpr,
+    BLOCK_SIZE_K: tl.constexpr,
+    GROUP_M: tl.constexpr,
+    UPGRADE: tl.constexpr,
+    UPGRADE_A_OFFS: tl.constexpr,
+    UPGRADE_B_OFFS: tl.constexpr,
+    UPGRADE_C_OFFS: tl.constexpr,
+    BIAS_IS_VECTOR: tl.constexpr,
+    BIAS_IS_SCALAR: tl.constexpr,
+    INPUTS_RNE: tl.constexpr,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
+):
+    if UPGRADE:
+        pid = ext.program_id(0)
+    else:
+        pid = tl.program_id(0)
+
+    grid_m = tl.cdiv(M, BLOCK_SIZE_M)
+    grid_n = tl.cdiv(N, BLOCK_SIZE_N)
+    # Visit neighboring M tiles before advancing N to improve B-tile reuse.
+    width = GROUP_M * grid_n
+    group_id = pid // width
+    group_size = min(grid_m - group_id * GROUP_M, GROUP_M)
+    pid_m = group_id * GROUP_M + (pid % group_size)
+    pid_n = (pid % width) // group_size
+
+    if UPGRADE_A_OFFS:
+        offs_m = (pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)).to(tl.int64)
+    else:
+        offs_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+    if UPGRADE_B_OFFS:
+        offs_n = (pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)).to(tl.int64)
+    else:
+        offs_n = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+    offs_k = tl.arange(0, BLOCK_SIZE_K)
+    a_ptrs = a_ptr + offs_m[:, None] * stride_am + offs_k[None, :] * stride_ak
+    b_ptrs = b_ptr + offs_k[:, None] * stride_bk + offs_n[None, :] * stride_bn
+
+    accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
+    for k in range(0, tl.cdiv(K, BLOCK_SIZE_K)):
+        a = tl.load(
+            a_ptrs,
+            mask=(offs_m[:, None] < M) & (offs_k[None, :] < K - k * BLOCK_SIZE_K),
+            other=0.0,
+        )
+        b = tl.load(
+            b_ptrs,
+            mask=(offs_k[:, None] < K - k * BLOCK_SIZE_K) & (offs_n[None, :] < N),
+            other=0.0,
+        )
+        if INPUTS_RNE:
+            accumulator += tl.dot(a, b, input_precision=FLOAT32_PRECISION)
+        else:
+            accumulator += matmul_dot(a, b, input_precision=FLOAT32_PRECISION)
+        a_ptrs += BLOCK_SIZE_K * stride_ak
+        b_ptrs += BLOCK_SIZE_K * stride_bk
+
+    if UPGRADE_C_OFFS:
+        store_m = (pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)).to(tl.int64)
+        store_n = (pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)).to(tl.int64)
+    else:
+        store_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+        store_n = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+    c_ptrs = c_ptr + stride_cm * store_m[:, None] + stride_cn * store_n[None, :]
+    mask = (store_m[:, None] < M) & (store_n[None, :] < N)
+    # PyTorch ignores bias, including NaN and Inf values, when beta is zero.
+    if beta == 0:
+        result = accumulator * alpha
+    else:
+        if BIAS_IS_VECTOR:
+            bias_tile = tl.load(
+                i_ptr + stride_in * store_n,
+                mask=store_n < N,
+                other=0.0,
+            )[None, :]
+        elif BIAS_IS_SCALAR:
+            bias_tile = tl.load(i_ptr)
+        else:
+            i_ptrs = i_ptr + stride_im * store_m[:, None] + stride_in * store_n[None, :]
+            bias_tile = tl.load(i_ptrs, mask=mask, other=0.0)
+        result = accumulator * alpha + bias_tile.to(accumulator.dtype) * beta
+    tl.store(c_ptrs, result.to(c_ptr.dtype.element_ty), mask=mask)
+
 
 
 @libentry()
@@ -276,11 +440,19 @@ def _addmm_impl(bias, mat1, mat2, out, beta, alpha):
     fallback_mat1 = mat1
     fallback_mat2 = mat2
     fallback_out = out
-    # MetaX lowers the GEMM load efficiently when B is contiguous in N.
-    if mat1.stride(0) > 1 and mat1.stride(1) > 1:
-        mat1 = mat1.contiguous()
-    if mat2.stride(1) != 1:
-        mat2 = mat2.contiguous()
+    precision = float32_dot_precision(mat1.dtype, mat2.dtype, mat1.device.type)
+    inputs_rne = (mat1.dtype == torch.float32 and mat2.dtype == torch.float32
+                  and precision == "tf32")
+    if inputs_rne:
+        # Stage each logical input once and fuse the original layout materialization.
+        mat1 = _round_matrix_rne(mat1)
+        mat2 = _round_matrix_rne(mat2)
+    else:
+        # Preserve the original non-TF32 materialization and dot path.
+        if mat1.stride(0) > 1 and mat1.stride(1) > 1:
+            mat1 = mat1.contiguous()
+        if mat2.stride(1) != 1:
+            mat2 = mat2.contiguous()
     if out is None:
         out = torch.empty((M, N), device=mat1.device, dtype=mat1.dtype)
     else:
@@ -294,7 +466,8 @@ def _addmm_impl(bias, mat1, mat2, out, beta, alpha):
     )
     try:
         with torch_device_fn.device(mat1.device):
-            addmm_kernel[grid](
+            kernel = addmm_kernel_prequant_tuned if inputs_rne else addmm_kernel_prequant
+            kernel[grid](
                 mat1,
                 mat2,
                 bias,
@@ -315,6 +488,8 @@ def _addmm_impl(bias, mat1, mat2, out, beta, alpha):
                 GROUP_M=8,
                 BIAS_IS_VECTOR=bias_is_vector,
                 BIAS_IS_SCALAR=bias_is_scalar,
+                INPUTS_RNE=inputs_rne,
+                FLOAT32_PRECISION=precision,
             )
         return out
     except RuntimeError as e:
