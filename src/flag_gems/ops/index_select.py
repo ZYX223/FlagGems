@@ -52,6 +52,103 @@ def index_select_kernel(
     tl.store(out + out_off, selected, mask=final_mask)
 
 
+@libentry()
+@triton.jit
+def index_select_feature_rows_kernel(
+    inp,
+    out,
+    index,
+    total,
+    index_len,
+    FEATURES: tl.constexpr,
+    ROW_STRIDE: tl.constexpr,
+    PREFIX_SHAPE: tl.constexpr,
+    PREFIX_STRIDE: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    # Output-contiguous lanes read the feature suffix directly, without layout copies.
+    start = ext.program_id(0).to(tl.int64) * BLOCK
+    step = ext.num_programs(0).to(tl.int64) * BLOCK
+    for base in range(start, total, step):
+        pos = base + tl.arange(0, BLOCK).to(tl.int64)
+        active = pos < total
+        feature = pos % FEATURES
+        row = (pos // FEATURES) % index_len
+        prefix = pos // (FEATURES * index_len)
+        offset = tl.full((BLOCK,), 0, tl.int64)
+        for axis in tl.static_range(len(PREFIX_SHAPE) - 1, -1, -1):
+            coordinate = prefix % PREFIX_SHAPE[axis]
+            prefix = prefix // PREFIX_SHAPE[axis]
+            offset += coordinate * PREFIX_STRIDE[axis]
+        selected = tl.load(index + row, mask=active, other=0).to(tl.int64)
+        values = tl.load(
+            inp + offset + selected * ROW_STRIDE + feature, mask=active, other=0
+        )
+        tl.store(out + pos, values, mask=active)
+
+
+@libentry()
+@triton.jit
+def _check_feature_row_indices(index, length, rows, invalid, BLOCK: tl.constexpr):
+    pos = ext.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+    active = pos < length
+    selected = tl.load(index + pos, mask=active, other=0).to(tl.int64)
+    bad = active & ((selected < 0) | (selected >= rows))
+    if tl.max(bad.to(tl.int32), axis=0) != 0:
+        tl.atomic_or(invalid, 1)
+
+
+def _try_select_feature_rows(inp, dim, index):
+    """Return contiguous feature rows, or None to use the original layout path."""
+    if not (
+        inp.ndim >= 2
+        and dim == inp.ndim - 2
+        and inp.shape[-1] > 0
+        and inp.layout == torch.strided
+        and index.layout == torch.strided
+        and inp.stride(-1) == 1
+        and not inp.is_neg()
+        and not inp.is_conj()
+        and inp.dtype in (torch.float32, torch.float16, torch.bfloat16)
+        and index.dtype in (torch.int32, torch.int64)
+        and index.device == inp.device
+    ):
+        return None
+
+    length = index.numel()
+    # Validate before using indices as offsets. The kernel reads a flat index array.
+    index = index.resolve_neg().contiguous()
+    block = 1024
+    if length:
+        invalid = torch.zeros((), device=inp.device, dtype=torch.int32)
+        with runtime.torch_device_fn.device(inp.device):
+            _check_feature_row_indices[(triton.cdiv(length, block),)](
+                index, length, inp.shape[dim], invalid, BLOCK=block
+            )
+        if invalid.item():
+            raise IndexError("index_select index out of range")
+    out = inp.new_empty((*inp.shape[:-2], length, inp.shape[-1]))
+    if out.numel() == 0:
+        return out
+
+    grid = (min(triton.cdiv(out.numel(), block), 65535),)
+    with runtime.torch_device_fn.device(inp.device):
+        index_select_feature_rows_kernel[grid](
+            inp,
+            out,
+            index,
+            out.numel(),
+            length,
+            FEATURES=inp.shape[-1],
+            ROW_STRIDE=inp.stride(-2),
+            PREFIX_SHAPE=tuple(inp.shape[:-2]),
+            PREFIX_STRIDE=tuple(inp.stride()[:-2]),
+            BLOCK=block,
+            num_warps=4,
+        )
+    return out
+
+
 def index_select(inp, dim, index):
     logger.debug("GEMS INDEX_SELECT")
     assert dim >= -inp.ndim and dim < inp.ndim, "Invalid dim"
@@ -60,6 +157,10 @@ def index_select(inp, dim, index):
     if index.ndim == 0:
         index = index.unsqueeze(0)
     dim = dim % inp.ndim
+    if runtime.device.vendor_name in ("hygon", "thead"):
+        rows = _try_select_feature_rows(inp, dim, index)
+        if rows is not None:
+            return rows
     inp_shape = list(inp.shape)
     index_len = index.numel()
 

@@ -52,3 +52,47 @@ def test_index_select(shape, dim, dtype):
     res_out = flag_gems.index_select(inp, dim, index)
 
     utils.gems_assert_equal(res_out, ref_out)
+
+
+@pytest.mark.index_select
+@pytest.mark.skipif(
+    flag_gems.vendor_name not in ("hygon", "thead", "metax"),
+    reason="Feature-row dispatch is enabled only on these backends",
+)
+@pytest.mark.parametrize("dtype", FLOAT_DTYPES)
+@pytest.mark.parametrize("index_dtype", [torch.int32, torch.int64])
+@pytest.mark.parametrize("shape", [(2, 11, 513), (2, 3, 11, 35)])
+def test_index_select_feature_rows(shape, dtype, index_dtype):
+    # Padded rows, a nonzero storage offset and a non-contiguous prefix.
+    x = torch.randn(shape, device=flag_gems.device, dtype=dtype)[..., 1:]
+    if x.ndim == 4:
+        x = x.transpose(0, 1)
+    indices = torch.tensor([10, 0, 2, 0, 10, 0, 0], device=x.device, dtype=index_dtype)
+    index = indices[::2]
+    expected = torch.index_select(
+        utils.to_reference(x), -2, utils.to_reference(index).contiguous()
+    )
+    actual = flag_gems.index_select(x, -2, index)
+    assert actual.is_contiguous()
+    utils.gems_assert_equal(actual, expected)
+
+
+@pytest.mark.index_select
+@pytest.mark.skipif(
+    flag_gems.vendor_name not in ("hygon", "thead", "metax"),
+    reason="Feature-row dispatch is enabled only on these backends",
+)
+def test_index_select_feature_row_boundaries():
+    x = torch.randn((1, 5, 17), device=flag_gems.device)
+    for values in ([], 2):
+        index = torch.tensor(values, dtype=torch.long, device=x.device)
+        actual = flag_gems.index_select(x, 1, index)
+        expected = torch.index_select(
+            utils.to_reference(x), 1, utils.to_reference(index)
+        )
+        utils.gems_assert_equal(actual, expected)
+    for value in (-1, 5, 2**32):
+        # Exercise a bad int64 index in the tail of the second validation block.
+        index = torch.tensor([0] * 1024 + [value], device=x.device, dtype=torch.long)
+        with pytest.raises(IndexError, match="out of range"):
+            flag_gems.index_select(x, 1, index)

@@ -74,11 +74,17 @@ def index_select(inp, dim, index):
     logger.debug("GEMS_METAX INDEX_SELECT")
     assert dim >= -inp.ndim and dim < inp.ndim, "Invalid dim"
     assert index.ndim <= 1, "Index should have dimension 1 or 0"
-    assert ((i >= 0 and i < inp.size(dim)) for i in index), "Index out of range"
 
     if index.ndim == 0:
         index = index.unsqueeze(0)
     dim = dim % inp.ndim
+    # Preserve the MetaX two-dimensional kernel.
+    if inp.ndim >= 3:
+        from flag_gems.ops.index_select import _try_select_feature_rows
+
+        rows = _try_select_feature_rows(inp, dim, index)
+        if rows is not None:
+            return rows
     index_len = index.numel()
     inp_shape = list(inp.shape)
     N = inp_shape[dim]

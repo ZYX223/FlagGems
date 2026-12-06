@@ -22,6 +22,8 @@ from flag_gems.utils import shape_utils
 
 from . import base, consts, utils
 
+FEATURE_SHAPES = ((1, 40962, 512), (2, 40962, 128))
+
 
 class TensorSelectBenchmark(base.GenericBenchmark2DOnly):
     def set_more_metrics(self):
@@ -39,10 +41,23 @@ class TensorSelectBenchmark(base.GenericBenchmark2DOnly):
             for shape in shapes
             if len(shape) == 2 and shape[0] > 16 and shape[1] > 16
         ]
+        if flag_gems.vendor_name in ("hygon", "thead", "metax"):
+            shapes.extend(FEATURE_SHAPES)
         return shapes
 
 
 def _input_fn(shape, cur_dtype, device):
+    if shape in FEATURE_SHAPES:
+        # Gather repeated rows from both dense and padded feature views.
+        batch, rows, width = shape
+        index = torch.randint(rows, (131072,), device=device)
+        for padding in (0, 16):
+            x = utils.generate_tensor_input(
+                (batch, rows, width + padding), cur_dtype, device
+            )
+            yield x[..., :width], 1, index
+        return
+
     inp = utils.generate_tensor_input(shape, cur_dtype, device)
     threshold = 0.1
     dim = 0
@@ -57,6 +72,11 @@ def _input_fn(shape, cur_dtype, device):
 def _get_gbps(bench_fn_args, latency):
     inp = bench_fn_args[0]
     dim = bench_fn_args[1]
+    if dim == 1 and inp.ndim == 3:
+        index = bench_fn_args[2]
+        row_bytes = inp.size(0) * inp.size(2) * inp.element_size()
+        io_amount = index.numel() * (2 * row_bytes + index.element_size())
+        return io_amount * 1e-9 / (latency * 1e-3)
     io_amount = shape_utils.size_in_bytes(inp) * 2 // inp.size(dim)
     return io_amount * 1e-9 / (latency * 1e-3)
 
