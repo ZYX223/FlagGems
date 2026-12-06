@@ -31,7 +31,15 @@ from .attention import (
 from .baddbmm import baddbmm
 from .bmm import bmm
 from .cat import cat, cat_out
-from .cholesky_solve import cholesky_solve, cholesky_solve_out
+try:
+    from .cholesky_solve import cholesky_solve, cholesky_solve_out
+except ModuleNotFoundError as error:
+    missing_module = error.name or ""
+    if not (
+        missing_module == "triton.experimental.tle"
+        or missing_module.startswith("triton.experimental.tle.")
+    ):
+        raise
 from .count_nonzero import count_nonzero
 from .cummax import cummax
 from .cummin import cummin
@@ -104,6 +112,7 @@ from .scatter import scatter, scatter_
 from .scatter_add_ import scatter_add_
 from .select_backward import select_backward
 from .select_scatter import select_scatter
+from .silu import silu, silu_
 from .slice_scatter import slice_scatter
 from .softmax import softmax, softmax_backward, softmax_backward_out, softmax_out
 from .sort import sort
@@ -249,6 +258,8 @@ __all__ = [
     "select_backward",
     "select_scatter",
     "slice_scatter",
+    "silu",
+    "silu_",
     "softmax",
     "softmax_backward",
     "softmax_backward_out",
@@ -272,3 +283,7 @@ __all__ = [
     "zeros",
     "zeros_like",
 ]
+
+if "cholesky_solve" not in globals():
+    __all__.remove("cholesky_solve")
+    __all__.remove("cholesky_solve_out")

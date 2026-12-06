@@ -18,11 +18,16 @@ import os
 import torch
 import triton
 import triton.language as tl
-from triton.tools.tensor_descriptor import TensorDescriptor
 
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import broadcastable_to, libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
+
+from ._tensor_descriptor import (
+    HAS_TENSOR_DESCRIPTOR,
+    TensorDescriptor,
+    tensor_descriptor_only,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +35,8 @@ logger = logging.getLogger(__name__)
 EXPAND_CONFIG_FILENAME = os.path.normpath(
     os.path.join(os.path.dirname(__file__), "..", "addmm_mthreads_expand.yaml")
 )
+
+SQMMA_ON = HAS_TENSOR_DESCRIPTOR
 
 
 def is_supported_sqmma_layout(tensor):
@@ -40,7 +47,8 @@ def is_supported_sqmma_layout(tensor):
 
 def is_sqmma_compatible(a, b, N, K):
     return (
-        a.dim() == 2
+        SQMMA_ON
+        and a.dim() == 2
         and b.dim() == 2
         and a.dtype == b.dtype
         and a.dtype in (torch.float16, torch.bfloat16)
@@ -237,38 +245,40 @@ def addmm_sqmma_descriptor_pre_hook(nargs):
     nargs["c_desc"].block_shape = [nargs["BLOCK_SIZE_M"], nargs["BLOCK_SIZE_N"]]
 
 
-@libentry()
-@libtuner(
-    configs=[
-        triton.Config(
-            {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 32},
-            num_stages=3,
-            num_warps=4,
-            pre_hook=addmm_sqmma_descriptor_pre_hook,
-        ),
-        triton.Config(
-            {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 64},
-            num_stages=3,
-            num_warps=4,
-            pre_hook=addmm_sqmma_descriptor_pre_hook,
-        ),
-        triton.Config(
-            {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 64},
-            num_stages=1,
-            num_warps=4,
-            pre_hook=addmm_sqmma_descriptor_pre_hook,
-        ),
-    ],
-    key=["M", "N", "K"],
-    strategy=["default", "default", "default"],
-    warmup=5,
-    rep=5,
-    flagtune_op_name="addmm",
-    flagtune_expand_op_name="addmm_sqmma",
-    flagtune_yaml_path=EXPAND_CONFIG_FILENAME,
-    flagtune_pre_hook=addmm_sqmma_descriptor_pre_hook,
+@tensor_descriptor_only(libentry())
+@tensor_descriptor_only(
+    libtuner(
+        configs=[
+            triton.Config(
+                {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 32},
+                num_stages=3,
+                num_warps=4,
+                pre_hook=addmm_sqmma_descriptor_pre_hook,
+            ),
+            triton.Config(
+                {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 64},
+                num_stages=3,
+                num_warps=4,
+                pre_hook=addmm_sqmma_descriptor_pre_hook,
+            ),
+            triton.Config(
+                {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 64},
+                num_stages=1,
+                num_warps=4,
+                pre_hook=addmm_sqmma_descriptor_pre_hook,
+            ),
+        ],
+        key=["M", "N", "K"],
+        strategy=["default", "default", "default"],
+        warmup=5,
+        rep=5,
+        flagtune_op_name="addmm",
+        flagtune_expand_op_name="addmm_sqmma",
+        flagtune_yaml_path=EXPAND_CONFIG_FILENAME,
+        flagtune_pre_hook=addmm_sqmma_descriptor_pre_hook,
+    )
 )
-@triton.jit(do_not_specialize=["alpha", "beta"])
+@tensor_descriptor_only(triton.jit(do_not_specialize=["alpha", "beta"]))
 def addmm_sqmma_kernel(
     a_desc,
     b_desc,
