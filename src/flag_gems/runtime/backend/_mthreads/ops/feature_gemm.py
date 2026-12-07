@@ -5,6 +5,16 @@ from flag_gems.utils.tiled_gemm import fast_fp32, feature_bias, is_ph1, tiled_mm
 
 def mm(a, b):
     if fast_fp32(a, b):
+        if (
+            b.shape[1] == 4
+            and is_ph1(a)
+            and not (a._is_zerotensor() or b._is_zerotensor())
+        ):
+            from .four_feature_matrix import four_feature_mm
+
+            result = four_feature_mm(a, b)
+            if result is not None:
+                return result
         m, k = a.shape
         n = b.shape[1]
         if (
@@ -32,6 +42,16 @@ def mm(a, b):
 
 def addmm(bias, mat1, mat2, *, beta=1, alpha=1):
     if feature_bias(bias, mat1, mat2, beta, alpha):
+        if (
+            mat1.shape[1] == 4
+            and is_ph1(mat1)
+            and not any(x._is_zerotensor() for x in (bias, mat1, mat2))
+        ):
+            from .four_feature_matrix import four_feature_addmm
+
+            result = four_feature_addmm(bias, mat1, mat2, beta, alpha)
+            if result is not None:
+                return result
         m, k = mat1.shape
         n = mat2.shape[1]
         if (
