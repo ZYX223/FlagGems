@@ -56,7 +56,7 @@ def test_index_select(shape, dim, dtype):
 
 @pytest.mark.index_select
 @pytest.mark.skipif(
-    flag_gems.vendor_name not in ("hygon", "thead", "metax"),
+    flag_gems.vendor_name not in ("hygon", "thead", "metax", "ascend", "mthreads"),
     reason="Feature-row dispatch is enabled only on these backends",
 )
 @pytest.mark.parametrize("dtype", FLOAT_DTYPES)

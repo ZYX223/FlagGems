@@ -148,6 +148,8 @@ def _index_select_generic(inp, dim, index):
 
         return adjacent_index(inp, [index])
 
+    # The fallback kernel reads flat offsets even for strided index views.
+    index = index.resolve_neg().contiguous()
     # with dim_compress
     inp = dim_compress(inp, dim)
     N = inp_shape[dim]

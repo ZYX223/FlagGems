@@ -261,6 +261,9 @@ def index_select(inp, dim, index):
     if inp.numel() == 0 or index_len == 0:
         return out
 
+    # Both the 2D kernels and the generic fallback use flat index offsets.
+    index = index.resolve_neg().contiguous()
+
     # Optimized path for 2D tensors with dim=0
     if inp.ndim == 2 and dim == 0 and inp.is_contiguous():
         num_rows, row_size = inp.shape
