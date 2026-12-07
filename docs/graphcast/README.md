@@ -6,12 +6,14 @@
 
 ## 多平台候选
 
-目前可单独检出的整合候选有两项，各自基于官方代码独立开发。历史复现锁保持不变。
+目前可单独检出的整合候选有三组，各自基于官方代码独立开发。历史复现锁保持不变。
 
 |候选|共用与平台差异|验证范围|
 |---|---|---|
 |[IndexSelect](index_select.md)|C550、BW1101、810E 共用行读取，910C、S5000 保留专用路径|已有部分设备对照，S5000 部分形状退化，910C 和 810E 待补|
 |[AddAddSiLU](fusion.md#多平台候选)|海光和摩尔线程共用推理主核，昇腾调整分块和除法|本地模拟，待设备正确性、派发和性能对照|
+
+|[IndexAdd 与 IndexPut](index_accumulate.md)|优先复用官方，按需补特征行和重复索引累加|Triton CPU 解释器及前端检查通过，待设备验证|
 
 ## 其他算子
 
@@ -19,7 +21,6 @@
 
 |安排|源码与对照|提交范围|
 |---|---|---|
-|优先|[IndexAdd](index_add.md)、[IndexPut](index_put.md)|优先对齐 IndexAdd 与原地接口。仅在索引和累加语义一致时复用分组归约，IndexPut 覆盖写、负索引和广播独立验证|
 |分别整理|[Cat](cat.md)、[SiLU](silu.md)|S5000 跨步拼接与 SiLU 反向各自有独立调用|
 |矩阵|[MM](mm.md)、[AddMM](addmm.md)|对照舍入、分块和累加顺序，共用部分只提交一次。偏置和输出激活随 AddMM 评估，模型特定的原生 dW 分流留在模型侧|
 |融合评估|[双索引加法与激活](https://github.com/ZYX223/FlagGems/tree/f00f25c48a4e2b5102349642a3cd11bae3409b2f/gather_gather_add_silu)、[双索引拼接](https://github.com/ZYX223/FlagGems/tree/f00f25c48a4e2b5102349642a3cd11bae3409b2f/gather_concat)|推理激活与训练拼接分别验证|

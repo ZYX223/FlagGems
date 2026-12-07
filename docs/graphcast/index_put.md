@@ -1,5 +1,7 @@
 # index_put · 重复索引与分段累加
 
+[当前候选及官方复用范围](index_accumulate.md)。下方固定源码用于历史复现。
+
 分别检查 accumulate 开关、重复索引累加、广播、非连续视图和回退。覆盖内部 _index_put_impl_，分开记录原生与 FlagGems 派发。
 
 相关上游改动或讨论，状态以链接为准。
