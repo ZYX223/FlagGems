@@ -13,6 +13,7 @@ from flag_gems import runtime
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import get_device_properties, libentry, libtuner
 from flag_gems.utils.libentry import LibTuner
+from flag_gems.utils.tiled_gemm import feature_bias, tiled_mm
 
 logger = logging.getLogger(__name__)
 EXPAND_CONFIG_FILENAME = os.path.normpath(
@@ -892,6 +893,12 @@ def _addmm_impl(bias, a, b, beta, alpha, out=None, out_dtype=None):
 
 
 def addmm(bias, mat1, mat2, *, beta=1, alpha=1):
+    if feature_bias(bias, mat1, mat2, beta, alpha):
+        m, k = mat1.shape
+        n = mat2.shape[1]
+        if m >= 512 and min(n, k) >= 128 and mat1.numel() + mat2.numel() <= 2**30:
+            return tiled_mm(mat1, mat2, bias=bias, tile=(64, 128, 32))
+
     logger.debug("GEMS METAX ADDMM")
     return _addmm_impl(bias, mat1, mat2, beta, alpha)
 

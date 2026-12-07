@@ -24,6 +24,7 @@ import triton.language.extra.cann.extension as extension
 from flag_gems.runtime import torch_device_fn
 from flag_gems.runtime.backend._ascend import heuristics_config_utils as _hcu
 from flag_gems.utils import broadcastable_to, libentry, libtuner
+from flag_gems.utils.tiled_gemm import feature_bias, tiled_mm
 
 logger = logging.getLogger(__name__)
 _MAX_ADDMM_PROGRAMS = 32768
@@ -475,6 +476,20 @@ def _launch_addmm(bias, mat1, mat2, out, alpha, beta):
 
 
 def addmm(bias, mat1, mat2, *, beta=1, alpha=1):
+    if feature_bias(bias, mat1, mat2, beta, alpha):
+        m, k = mat1.shape
+        n = mat2.shape[1]
+        if (
+            m >= 4096
+            and min(n, k) >= 128
+            and mat1.stride(1) == 1
+            and triton.cdiv(m, 128) * triton.cdiv(n, 128) <= _MAX_ADDMM_PROGRAMS
+        ):
+            with _blockified():
+                return tiled_mm(
+                    mat1, mat2, bias=bias, tile=(128, 128, 64), rounding="hardware"
+                )
+
     logger.debug("GEMS_ASCEND ADDMM")
     assert mat1.shape[1] == mat2.shape[0], "Incompatible dimensions"
     assert broadcastable_to(

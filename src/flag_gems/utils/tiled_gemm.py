@@ -81,6 +81,7 @@ def _tiles(
     A,
     B,
     C,
+    Bias,
     M,
     N,
     K,
@@ -128,6 +129,8 @@ def _tiles(
             acc = tl.dot(a, b, acc, input_precision=PRECISION)
         else:
             acc += tl.dot(a, b, input_precision=PRECISION, out_dtype=tl.float32)
+    if Bias is not None:
+        acc += tl.load(Bias + n, n < N, other=0.0)[None, :]
     dst = C + split * M * N + m[:, None] * N + n[None, :]
     if ((row + 1) * BM <= M) & ((col + 1) * BN <= N):
         tl.store(dst, acc)
@@ -144,11 +147,13 @@ def _finish(P, C, count, SPLITS: tl.constexpr, BLOCK: tl.constexpr):
     tl.store(C + i, acc, i < count)
 
 
-def tiled_mm(a, b, *, tile, splits=1, rounding="prepare", stages=2, warps=4):
+def tiled_mm(a, b, *, tile, splits=1, rounding="prepare", stages=2, warps=4, bias=None):
     from flag_gems.runtime import torch_device_fn
 
     m, k = a.shape
     n = b.shape[1]
+    if bias is not None and splits != 1:
+        raise ValueError("Bias must be applied once after reduction")
     bm, bn, bk = tile
     with torch_device_fn.device(a.device):
         if rounding == "prepare":
@@ -164,6 +169,7 @@ def tiled_mm(a, b, *, tile, splits=1, rounding="prepare", stages=2, warps=4):
             a,
             b,
             partial,
+            bias,
             m,
             n,
             k,
@@ -196,3 +202,22 @@ def is_ph1(x):
         return target.arch == "ph1" or (
             target.arch == 31 and "S5000" in torch_device_fn.get_device_name(x.device)
         )
+
+
+def feature_bias(bias, a, b, beta, alpha):
+    # Only the unit-scale vector epilogue is specialized. In particular,
+    # beta=0 must not read bias, even when the bias contains NaNs.
+    return (
+        type(alpha) in (int, float)
+        and type(beta) in (int, float)
+        and alpha == beta == 1
+        and bias.ndim == 1
+        and b.ndim == 2
+        and bias.shape == (b.shape[1],)
+        and bias.device == a.device
+        and bias.dtype == torch.float32
+        and bias.layout == torch.strided
+        and bias.is_contiguous()
+        and not bias.is_neg()
+        and fast_fp32(a, b)
+    )

@@ -21,6 +21,7 @@ import torch
 from flag_gems.ops.addmm import addmm as _generic_addmm
 from flag_gems.ops.addmm import addmm_out as _generic_addmm_out
 from flag_gems.utils import broadcastable_to
+from flag_gems.utils.tiled_gemm import feature_bias, tiled_mm
 
 from .gemm_utils import _output_overlaps_inputs
 from .mm import _can_use_ppu_mm, _dispatch_ppu_gemm
@@ -44,6 +45,19 @@ def _run_ppu_addmm_dispatch(bias, mat1, mat2, out, alpha, beta):
 
 
 def addmm(bias, mat1, mat2, *, beta=1, alpha=1):
+    if feature_bias(bias, mat1, mat2, beta, alpha):
+        m, k = mat1.shape
+        n = mat2.shape[1]
+        if (
+            k >= 32
+            and k % 32 == n % 128 == 0
+            and ((m + 127) // 128) * (n // 128) >= 64
+            and mat1.stride(1) == mat2.stride(0) == 1
+        ):
+            return tiled_mm(
+                mat1, mat2, bias=bias, tile=(128, 128, 32), rounding="inline"
+            )
+
     logger.debug("GEMS_THEAD ADDMM")
     if mat1.ndim == 2 and mat2.ndim == 2 and mat1.shape[1] == mat2.shape[0]:
         out = torch.empty(

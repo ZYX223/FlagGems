@@ -20,6 +20,7 @@ import triton
 
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import broadcastable_to
+from flag_gems.utils.tiled_gemm import feature_bias, tiled_mm
 
 from ..bmm.bmm import check_out_autograd, copy_tensor
 from ..bmm.splitk import launch_small_splitk
@@ -161,6 +162,20 @@ def _launch_addmm_generic(bias, mat1, mat2, out, *, beta=1, alpha=1):
 
 
 def addmm(bias, mat1, mat2, *, beta=1, alpha=1):
+    if feature_bias(bias, mat1, mat2, beta, alpha):
+        m, k = mat1.shape
+        n = mat2.shape[1]
+        if (
+            m >= 512
+            and n >= 256
+            and k >= 128
+            and n % 256 == k % 32 == 0
+            and m * n * k >= 2**31
+            and mat1.stride(1) == mat2.stride(0) == 1
+            and mat1.numel() + mat2.numel() <= 2**30
+        ):
+            return tiled_mm(mat1, mat2, bias=bias, tile=(128, 128, 32), stages=1)
+
     m, n, _ = _validate_addmm_shapes(bias, mat1, mat2)
     out = torch.empty((m, n), device=mat1.device, dtype=mat1.dtype)
     return _launch_addmm(bias, mat1, mat2, out, beta=beta, alpha=alpha)

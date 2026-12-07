@@ -34,6 +34,17 @@ python -m pytest -q tests/test_tiled_mm.py
 python -m pytest -s benchmark/test_tiled_mm.py
 ```
 
+## AddMM
+
+This branch includes MM. Eligible FP32 projections add a contiguous column
+bias (one value per output feature) before storing the result. Both scales
+must equal one. Other scales and broadcast forms retain the original path.
+
+```sh
+python -m pytest -q tests/test_feature_addmm.py
+python -m pytest -s benchmark/test_feature_addmm.py
+```
+
 ## Device spot checks
 
 Development measurements on the combined branch, in milliseconds. FP32
@@ -50,6 +61,10 @@ These are direct operator calls. They do not predict end-to-end model speed.
 | C550 weight gradient MM | 7.294 | 8.253 | 2.338 |
 | S5000 weight gradient MM (isolated) | unavailable | 16.819 | 1.204 |
 | 810E projection MM | pending | 1.196 | 0.438 |
+| BW1101 AddMM | 3.637 | 1.353 | 0.593 |
+| C550 AddMM | 0.877 | 0.857 | 0.272 |
+| S5000 AddMM (isolated) | unavailable | 3.849 | 0.204 |
+| 810E AddMM | pending | 1.123 | 0.442 |
 
 The first BW1101 projection candidate took 1.348 ms, so that route was removed.
 Keep the experimental paths opt-in. C550 long-K and S5000 need more work.

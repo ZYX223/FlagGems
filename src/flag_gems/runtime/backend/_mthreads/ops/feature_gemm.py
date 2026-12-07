@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-from flag_gems.utils.tiled_gemm import fast_fp32, is_ph1, tiled_mm
+from flag_gems.utils.tiled_gemm import fast_fp32, feature_bias, is_ph1, tiled_mm
 
 
 def mm(a, b):
@@ -28,3 +28,33 @@ def mm(a, b):
     from flag_gems.ops.mm import mm as fallback
 
     return fallback(a, b)
+
+
+def addmm(bias, mat1, mat2, *, beta=1, alpha=1):
+    if feature_bias(bias, mat1, mat2, beta, alpha):
+        m, k = mat1.shape
+        n = mat2.shape[1]
+        if (
+            n == 512
+            and k in (512, 1536)
+            and 32 * n <= m <= 327660
+            and mat1.stride() == (k, 1)
+            and mat2.stride() == (1, k)
+            and all(x.storage_offset() == 0 for x in (bias, mat1, mat2))
+            and is_ph1(mat1)
+        ):
+            return tiled_mm(
+                mat1,
+                mat2.contiguous(),
+                bias=bias,
+                tile=(64, 64, 32),
+                rounding="hardware",
+                warps=8,
+            )
+    from . import _descriptor_addmm
+
+    if _descriptor_addmm is not None:
+        return _descriptor_addmm(bias, mat1, mat2, beta=beta, alpha=alpha)
+    from flag_gems.ops.addmm import addmm as fallback
+
+    return fallback(bias, mat1, mat2, beta=beta, alpha=alpha)
