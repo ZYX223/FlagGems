@@ -4,12 +4,24 @@
 
 本地已从远端单分支克隆，离线导出 8 套训练和 5 套推理配置，逐项核对 37,380 个文件记录，并检查对应启动命令的 `--dry-run` 选择。推理使用 smoke 检查版本选择。未启动设备，模型 worker 和数据仍需另备。修改展示目录不改变锁定版本。
 
+## 多平台候选
+
+目前可单独检出的整合候选有两项，各自基于官方代码独立开发。历史复现锁保持不变。
+
+|候选|共用与平台差异|验证范围|
+|---|---|---|
+|[IndexSelect](index_select.md)|C550、BW1101、810E 共用行读取，910C、S5000 保留专用路径|已有部分设备对照，S5000 部分形状退化，910C 和 810E 待补|
+|[AddAddSiLU](fusion.md#多平台候选)|海光和摩尔线程共用推理主核，昇腾调整分块和除法|本地模拟，待设备正确性、派发和性能对照|
+
+## 其他算子
+
+下表链接指向历史源码或官方实现。仍需逐项提取可复用改动，尚未整合成上述形式的独立候选。
+
 |安排|源码与对照|提交范围|
 |---|---|---|
-|优先|[IndexAdd](index_add.md)、[IndexPut](index_put.md)|原地与非原地、分组累加共用实现。IndexPut 特有写入语义另评估|
-|优先融合|[AddAddSiLU](https://github.com/ZYX223/FlagGems/tree/f00f25c48a4e2b5102349642a3cd11bae3409b2f/add_add_silu)|昇腾与海光联合评估|
-|独立候选|[IndexSelect](index_select.md)、[Cat](cat.md)、[SiLU](silu.md)|保留选行候选、独立跨步拼接、训练反向|
-|矩阵|[MM](mm.md)、[AddMM](addmm.md)|共享部分只提交一次，输出激活随 AddMM 评估|
+|优先|[IndexAdd](index_add.md)、[IndexPut](index_put.md)|优先对齐 IndexAdd 与原地接口。仅在索引和累加语义一致时复用分组归约，IndexPut 覆盖写、负索引和广播独立验证|
+|分别整理|[Cat](cat.md)、[SiLU](silu.md)|S5000 跨步拼接与 SiLU 反向各自有独立调用|
+|矩阵|[MM](mm.md)、[AddMM](addmm.md)|对照舍入、分块和累加顺序，共用部分只提交一次。偏置和输出激活随 AddMM 评估，模型特定的原生 dW 分流留在模型侧|
 |融合评估|[双索引加法与激活](https://github.com/ZYX223/FlagGems/tree/f00f25c48a4e2b5102349642a3cd11bae3409b2f/gather_gather_add_silu)、[双索引拼接](https://github.com/ZYX223/FlagGems/tree/f00f25c48a4e2b5102349642a3cd11bae3409b2f/gather_concat)|推理激活与训练拼接分别验证|
 |先核差异|[Pow](pow.md)、[Foreach](foreach.md)、[Mul](mul.md)、[Add](add.md)|按实际独立调用决定是否提交|
 |复用官方|[LayerNorm](layernorm.md)|反向 #4916、残差融合 #4930 已合入，切换前核对平台差异|

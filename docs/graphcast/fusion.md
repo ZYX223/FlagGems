@@ -2,6 +2,19 @@
 
 以实际运行过的实现为移植起点。复现使用下方固定提交。准备 PR 时从官方主线单独提取一个可复用操作，保留模型调用和历史配置作为对照。这里没有更改默认派发。
 
+## 多平台候选
+
+[公共实现](https://github.com/ZYX223/FlagGems/blob/3384d87195b111596dce785a2d7952f2706d0bb6/src/flag_gems/fused/add_add_silu.py) · [昇腾适配](https://github.com/ZYX223/FlagGems/blob/3384d87195b111596dce785a2d7952f2706d0bb6/src/flag_gems/runtime/backend/_ascend/ops/add_add_silu.py) · [设备测试](https://github.com/ZYX223/FlagGems/blob/3384d87195b111596dce785a2d7952f2706d0bb6/tests/test_add_add_silu.py) · [PyTorch 对照基准](https://github.com/ZYX223/FlagGems/blob/3384d87195b111596dce785a2d7952f2706d0bb6/benchmark/test_add_add_silu.py)
+
+检出 Fork 的 `zyx/add-add-silu` 固定提交 `3384d871`，从包顶层显式调用 `flag_gems.add_add_silu(x, a, b)`。按顺序计算 `SiLU((x + a) + b)`。同形连续 FP32 走公共内核，昇腾保留专用分块与除法。其他支持的布局和广播组合两次 Add 和一次 SiLU。需要梯度时拒绝。没有自动改写模型图。
+
+本地只核对源码、接口和 CPU 模拟结果。按目标平台准备环境并确认导入该提交后，分别执行以下命令。下表耗时来自历史实现，不能作为候选实测。
+
+```bash
+python -m pytest tests/test_add_add_silu.py
+python -m pytest benchmark/test_add_add_silu.py -s
+```
+
 ## 推理
 
 [历史工作簿](https://github.com/ZYX223/ai4s_graphcast/blob/176ae07bacbe6b3a28fb6b573f512f526ec71d0f/docs/graphcast-operators-and-coverage-20261023.xlsx) 的“推理总览”给出 40 步设备累计时间，单位 ms。这些数字只能定位实际执行过的路径。计算节省量还需要同输入的未融合对照。不同平台的形状、次数不同。不要把同一内核的时间重复分给多个算子。
@@ -28,7 +41,7 @@ C550、810E 在这张表里没有单列上述融合。历史模型和当前模�
 
 ## 提交顺序
 
-1. 先做 AddAddSiLU。对照 PyTorch 顺序表达式、原项目内核和候选，覆盖空输入、非连续、广播、梯度与回退。仅在有证据的后端启用专用路径。
+1. 先验证 AddAddSiLU 候选。对照 PyTorch 顺序表达式、原项目内核和候选，覆盖空输入、非连续、广播、梯度与回退。仅在有证据的后端启用专用路径。
 2. 单独评估 GatherGatherAddSiLU 和 GatherConcat 的公共接口。分别验证推理和一阶反向。对残差归一化先测官方版本。
 3. 对矩阵相关路径拆分设备计时，记录中间读写、精度及峰值显存。仅在目标形状和端到端均有收益时考虑切换模型配方。
 
