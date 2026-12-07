@@ -12,7 +12,6 @@
 |---|---|---|
 |[IndexSelect](index_select.md)|C550、BW1101、810E 共用行读取，910C、S5000 保留专用路径|已有部分设备对照，S5000 部分形状退化，910C 和 810E 待补|
 |[AddAddSiLU](fusion.md#多平台候选)|海光和摩尔线程共用推理主核，昇腾调整分块和除法|本地模拟，待设备正确性、派发和性能对照|
-
 |[IndexAdd 与 IndexPut](index_accumulate.md)|优先复用官方，按需补特征行和重复索引累加|Triton CPU 解释器及前端检查通过，待设备验证|
 
 ## 其他算子
