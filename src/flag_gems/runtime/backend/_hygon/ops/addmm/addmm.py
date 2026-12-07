@@ -161,7 +161,7 @@ def _launch_addmm_generic(bias, mat1, mat2, out, *, beta=1, alpha=1):
     return out
 
 
-def addmm(bias, mat1, mat2, *, beta=1, alpha=1):
+def _feature_addmm(bias, mat1, mat2, beta, alpha, *, silu=False):
     if feature_bias(bias, mat1, mat2, beta, alpha):
         m, k = mat1.shape
         n = mat2.shape[1]
@@ -174,7 +174,26 @@ def addmm(bias, mat1, mat2, *, beta=1, alpha=1):
             and mat1.stride(1) == mat2.stride(0) == 1
             and mat1.numel() + mat2.numel() <= 2**30
         ):
-            return tiled_mm(mat1, mat2, bias=bias, tile=(128, 128, 32), stages=1)
+            return tiled_mm(
+                mat1, mat2, bias=bias, silu=silu, tile=(128, 128, 32), stages=1
+            )
+    return None
+
+
+def addmm_silu(bias, mat1, mat2, *, beta=1, alpha=1):
+    from flag_gems.fused.addmm_silu import _compose, _inference_only
+
+    _inference_only(bias, mat1, mat2)
+    result = _feature_addmm(bias, mat1, mat2, beta, alpha, silu=True)
+    if result is not None:
+        return result
+    return _compose(bias, mat1, mat2, beta, alpha)
+
+
+def addmm(bias, mat1, mat2, *, beta=1, alpha=1):
+    result = _feature_addmm(bias, mat1, mat2, beta, alpha)
+    if result is not None:
+        return result
 
     m, n, _ = _validate_addmm_shapes(bias, mat1, mat2)
     out = torch.empty((m, n), device=mat1.device, dtype=mat1.dtype)

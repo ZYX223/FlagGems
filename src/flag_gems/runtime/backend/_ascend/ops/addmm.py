@@ -475,7 +475,7 @@ def _launch_addmm(bias, mat1, mat2, out, alpha, beta):
     return out
 
 
-def addmm(bias, mat1, mat2, *, beta=1, alpha=1):
+def _feature_addmm(bias, mat1, mat2, beta, alpha, *, silu=False):
     if feature_bias(bias, mat1, mat2, beta, alpha):
         m, k = mat1.shape
         n = mat2.shape[1]
@@ -487,8 +487,30 @@ def addmm(bias, mat1, mat2, *, beta=1, alpha=1):
         ):
             with _blockified():
                 return tiled_mm(
-                    mat1, mat2, bias=bias, tile=(128, 128, 64), rounding="hardware"
+                    mat1,
+                    mat2,
+                    bias=bias,
+                    silu=silu,
+                    tile=(128, 128, 64),
+                    rounding="hardware",
                 )
+    return None
+
+
+def addmm_silu(bias, mat1, mat2, *, beta=1, alpha=1):
+    from flag_gems.fused.addmm_silu import _compose, _inference_only
+
+    _inference_only(bias, mat1, mat2)
+    result = _feature_addmm(bias, mat1, mat2, beta, alpha, silu=True)
+    if result is not None:
+        return result
+    return _compose(bias, mat1, mat2, beta, alpha)
+
+
+def addmm(bias, mat1, mat2, *, beta=1, alpha=1):
+    result = _feature_addmm(bias, mat1, mat2, beta, alpha)
+    if result is not None:
+        return result
 
     logger.debug("GEMS_ASCEND ADDMM")
     assert mat1.shape[1] == mat2.shape[0], "Incompatible dimensions"

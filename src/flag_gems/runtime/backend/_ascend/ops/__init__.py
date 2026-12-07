@@ -38,7 +38,7 @@ from .adaptive_avg_pool2d import adaptive_avg_pool2d
 from .adaptive_avg_pool3d_out import adaptive_avg_pool3d_out
 from .adaptive_max_pool3d import adaptive_max_pool3d
 from .add_relu_ import add_relu_
-from .addmm import addmm, addmm_dtype, addmm_dtype_out, addmm_out
+from .addmm import addmm, addmm_dtype, addmm_dtype_out, addmm_out, addmm_silu
 from .affine_grid_generator import affine_grid_generator
 from .all import all, all_dim, all_dims
 from .alpha_dropout import alpha_dropout
@@ -571,6 +571,7 @@ __all__ = [
     "addmm_dtype",
     "addmm_dtype_out",
     "addmm_out",
+    "addmm_silu",
     "affine_grid_generator",
     "all",
     "all_dim",

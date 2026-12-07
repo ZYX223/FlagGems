@@ -14,6 +14,7 @@
 
 from flag_gems.fused.act_quant import act_quant_triton
 from flag_gems.fused.add_rms_norm import add_rms_norm
+from flag_gems.fused.addmm_silu import addmm_silu
 from flag_gems.fused.beam_search_score import beam_search_score, beam_search_score_
 from flag_gems.fused.bf16_paged_mqa_logits import bf16_paged_mqa_logits
 from flag_gems.fused.bincount import bincount
@@ -44,6 +45,7 @@ from flag_gems.fused.weight_norm import weight_norm
 __all__ = [
     "act_quant_triton",
     "add_rms_norm",
+    "addmm_silu",
     "beam_search_score",
     "beam_search_score_",
     "bf16_paged_mqa_logits",

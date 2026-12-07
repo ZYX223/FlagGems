@@ -45,6 +45,19 @@ python -m pytest -q tests/test_feature_addmm.py
 python -m pytest -s benchmark/test_feature_addmm.py
 ```
 
+## AddMM with SiLU
+
+This branch includes both preceding operators. Call
+`flag_gems.addmm_silu(bias, a, b)` explicitly under inference mode.
+Hygon and Ascend may fuse the activation into the final store. All other
+cases compose the registered AddMM and SiLU. No automatic model rewrite
+or backward implementation is included.
+
+```sh
+python -m pytest -q tests/test_addmm_silu.py
+python -m pytest -s benchmark/test_addmm_silu_perf.py
+```
+
 ## Device spot checks
 
 Development measurements on the combined branch, in milliseconds. FP32
@@ -65,6 +78,8 @@ These are direct operator calls. They do not predict end-to-end model speed.
 | C550 AddMM | 0.877 | 0.857 | 0.272 |
 | S5000 AddMM (isolated) | unavailable | 3.849 | 0.204 |
 | 810E AddMM | pending | 1.123 | 0.442 |
+| BW1101 AddMM + SiLU (upstream composed) | 3.682 | 1.381 | 0.657 |
+| C550 AddMM + SiLU (both composed) | 0.932 | 0.909 | 0.320 |
 
 The first BW1101 projection candidate took 1.348 ms, so that route was removed.
 Keep the experimental paths opt-in. C550 long-K and S5000 need more work.

@@ -95,6 +95,7 @@ def _tiles(
     SPLITS: tl.constexpr,
     PRECISION: tl.constexpr,
     INLINE_RNE: tl.constexpr,
+    SILU: tl.constexpr,
 ):
     pid = tl.program_id(0)
     split = tl.program_id(1)
@@ -131,6 +132,8 @@ def _tiles(
             acc += tl.dot(a, b, input_precision=PRECISION, out_dtype=tl.float32)
     if Bias is not None:
         acc += tl.load(Bias + n, n < N, other=0.0)[None, :]
+    if SILU:
+        acc = acc / (1.0 + tl.exp(-acc))
     dst = C + split * M * N + m[:, None] * N + n[None, :]
     if ((row + 1) * BM <= M) & ((col + 1) * BN <= N):
         tl.store(dst, acc)
@@ -147,13 +150,24 @@ def _finish(P, C, count, SPLITS: tl.constexpr, BLOCK: tl.constexpr):
     tl.store(C + i, acc, i < count)
 
 
-def tiled_mm(a, b, *, tile, splits=1, rounding="prepare", stages=2, warps=4, bias=None):
+def tiled_mm(
+    a,
+    b,
+    *,
+    tile,
+    splits=1,
+    rounding="prepare",
+    stages=2,
+    warps=4,
+    bias=None,
+    silu=False,
+):
     from flag_gems.runtime import torch_device_fn
 
     m, k = a.shape
     n = b.shape[1]
-    if bias is not None and splits != 1:
-        raise ValueError("Bias must be applied once after reduction")
+    if (bias is not None or silu) and splits != 1:
+        raise ValueError("Apply the epilogue only after reduction")
     bm, bn, bk = tile
     with torch_device_fn.device(a.device):
         if rounding == "prepare":
@@ -181,6 +195,7 @@ def tiled_mm(a, b, *, tile, splits=1, rounding="prepare", stages=2, warps=4, bia
             splits,
             "hf32" if a.device.type == "npu" else "tf32",
             rounding == "inline",
+            silu,
             num_warps=warps,
             num_stages=stages,
         )

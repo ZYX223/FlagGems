@@ -1241,6 +1241,16 @@ ops:
   - BLAS
   stages:
   - beta: '5.4'
+- id: addmm_silu
+  description: Apply SiLU to a scaled matrix product plus bias for inference.
+  for:
+  - None
+  labels:
+  - fused
+  kind:
+  - NeuralNetwork
+  stages:
+  - alpha: '5.6'
 - id: addmm_vector_bias
   description: A variant of `addmm` that exercises the vector bias (1-D `input`) broadcast
     path.
