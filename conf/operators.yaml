@@ -924,6 +924,16 @@ ops:
   - Math
   stages:
   - stable: '2.2'
+- id: add_add_silu
+  description: Apply SiLU after two ordered additions for inference.
+  for:
+  - None
+  labels:
+  - fused
+  kind:
+  - NeuralNetwork
+  stages:
+  - alpha: '5.5'
 - id: add_backward
   description: Computes both gradients of add with one fused Triton kernel launch at
     most.
