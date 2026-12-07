@@ -21,6 +21,7 @@ import triton.language as tl
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import libentry
 from flag_gems.utils import triton_lang_extension as ext
+from flag_gems.utils.tiled_gemm import fast_fp32, tiled_mm
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +182,23 @@ def get_higher_dtype(a, b):
 
 
 def mm(a, b):
+    if fast_fp32(a, b):
+        m, k = a.shape
+        n = b.shape[1]
+        # Keep ordinary projections on the vendor kernel. Only the long-K
+        # transposed weight gradient benefits in the measured comparison.
+        if (
+            k >= 4096
+            and min(m, n) >= 128
+            and n % 128 == 0
+            and m * n >= 256 * (m + n)
+            and m * n * k >= 2**30
+            and a.stride(0) == b.stride(1) == 1
+            and 16 * m * n * 4 <= 64 * 1024**2
+            and a.numel() + b.numel() <= 2**30
+        ):
+            return tiled_mm(a, b, tile=(128, 128, 32), splits=16, stages=1)
+
     logger.debug("GEMS_HYGON MM")
     device = a.device
     # handle non-contiguous inputs if necessary

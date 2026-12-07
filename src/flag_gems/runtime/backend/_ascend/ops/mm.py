@@ -27,6 +27,7 @@ from flag_gems import runtime
 from flag_gems.runtime import torch_device_fn
 from flag_gems.runtime.backend._ascend import heuristics_config_utils as _hcu
 from flag_gems.utils import libentry, libtuner
+from flag_gems.utils.tiled_gemm import fast_fp32, tiled_mm
 
 from .copy import copy as copy_tensor
 
@@ -841,6 +842,18 @@ def _try_mm_nt(a, b, out=None):
 
 
 def mm(a, b):
+    if fast_fp32(a, b):
+        m, k = a.shape
+        n = b.shape[1]
+        if (
+            m >= 4096
+            and n >= 128
+            and k >= 128
+            and a.stride(1) == 1
+            and triton.cdiv(m, 128) * triton.cdiv(n, 128) <= _MAX_CORE_DIM
+        ):
+            with _blockified():
+                return tiled_mm(a, b, tile=(128, 128, 64), rounding="hardware")
     logger.debug("GEMS_ASCEND MM")
     device = a.device
     assert a.ndim == b.ndim == 2 and a.shape[1] == b.shape[0], "incompatible dimensions"

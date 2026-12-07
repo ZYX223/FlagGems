@@ -32,6 +32,7 @@ from flag_gems.ops.mm import mm_out as _generic_mm_out
 from flag_gems.ops.mv import mv as _generic_mv
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import libentry, libtuner
+from flag_gems.utils.tiled_gemm import fast_fp32, tiled_mm
 
 from .gemm_utils import (
     _GEMV_PROGRAM_WIDTH,
@@ -2550,6 +2551,18 @@ def _dispatch_ppu_mm(a: torch.Tensor, b: torch.Tensor, out: torch.Tensor):
 
 
 def mm(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    if fast_fp32(a, b):
+        m, k = a.shape
+        n = b.shape[1]
+        if (
+            m >= 512
+            and n >= 128
+            and n % 128 == k % 32 == 0
+            and 128 <= k <= 2048
+            and a.stride(1) == b.stride(0) == 1
+        ):
+            return tiled_mm(a, b, tile=(128, 128, 32), rounding="inline")
+
     logger.debug("GEMS_THEAD MM")
     if not (
         a.ndim == 2 and b.ndim == 2 and a.shape[1] == b.shape[0] and a.dtype == b.dtype

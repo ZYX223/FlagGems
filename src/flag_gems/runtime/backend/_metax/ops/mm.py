@@ -13,6 +13,7 @@ import triton.language as tl
 from flag_gems import runtime
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import get_device_properties, libentry, libtuner
+from flag_gems.utils.tiled_gemm import fast_fp32, tiled_mm
 
 from .mv import mv
 
@@ -1319,6 +1320,19 @@ def _launch_mm_gemm(a, b, out, tuned, split_k):
 
 
 def mm(a, b, *, out=None):
+    if out is None and fast_fp32(a, b):
+        m, k = a.shape
+        n = b.shape[1]
+        if (
+            a.stride(0) == b.stride(1) == 1
+            and n >= 128
+            and k >= 4096
+            and (n <= 512 or k >= 64 * n)
+            and 4 * m * n * 4 <= 64 * 1024**2
+            and a.numel() + b.numel() <= 2**30
+        ):
+            return tiled_mm(a, b, tile=(64, 64, 64), splits=4)
+
     logger.debug("GEMS METAX MM")
     assert a.shape[1] == b.shape[0], "incompatible dimensions"
     m, k = a.shape

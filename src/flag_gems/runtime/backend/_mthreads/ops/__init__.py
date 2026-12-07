@@ -607,6 +607,7 @@ __all__ = [
     "min_dim",
     "mish",
     "mish_",
+    "mm",
     "mode",
     "mul",
     "mul_",
@@ -709,6 +710,7 @@ if _HAS_TENSOR_DESCRIPTOR:
     __all__.extend(["linear"])
 
 
+_descriptor_mm = None
 if get_device_capability(current_device())[0] >= 3:
     from .gelu import gelu  # noqa: F401
     from .mv import mv  # noqa: F401
@@ -783,7 +785,8 @@ if get_device_capability(current_device())[0] >= 3:
         from .baddbmm import baddbmm, baddbmm_out  # noqa: F401
         from .bmm import bmm, bmm_out  # noqa: F401
         from .group_mm import group_mm  # noqa: F401
-        from .mm import mm, mm_out  # noqa: F401
+        from .mm import mm as _descriptor_mm  # noqa: F401
+        from .mm import mm_out  # noqa: F401
 
         __all__.extend(
             [
@@ -796,7 +799,6 @@ if get_device_capability(current_device())[0] >= 3:
                 "bmm",
                 "bmm_out",
                 "group_mm",
-                "mm",
                 "mm_out",
             ]
         )
@@ -811,3 +813,5 @@ if _HAS_TENSOR_DESCRIPTOR:
     from .scaled_mm import scaled_mm, scaled_mm_out  # noqa: F401
 
     __all__.extend(["scaled_mm", "scaled_mm_out"])
+
+from .feature_gemm import mm  # noqa: E402,F401
