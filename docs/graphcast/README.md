@@ -1,23 +1,21 @@
 # GraphCast · FlagGems 算子与复现版本
 
-按算子查看源码和上游进展。每个链接固定到提交。当前分支只维护索引，运行时请切换到下方对应的源码提交。H100 参考使用 Native。
+**本地复现请使用[多平台算子源码分支](https://github.com/ZYX223/FlagGems/tree/f00f25c48a4e2b5102349642a3cd11bae3409b2f)。** 该分支按算子整理公共实现和厂商实现，保留 12 个运行版本的 Git 对象。完整克隆这一条分支后，将仓库路径传给 GraphCast 的 `--reproduction-repo`。H100 参考使用 Native。
 
-|阶段|算子|范围|
+本地已从远端单分支克隆，离线导出 8 套训练和 5 套推理配置，逐项核对 37,380 个文件记录，并检查对应启动命令的 `--dry-run` 选择。推理使用 smoke 检查版本选择。未启动设备，模型 worker 和数据仍需另备。修改展示目录不改变锁定版本。
+
+|安排|源码与对照|提交范围|
 |---|---|---|
-|Merged|[layernorm](layernorm.md)|LayerNorm backward|
-|Candidate|[index_select](index_select.md)|按行读取|
-|P0|[index_add](index_add.md)|连续特征与重复索引累加|
-|P1|[index_put](index_put.md)|重复索引与分段累加|
-|P1|[mm](mm.md)|训练矩阵乘法与分块写回|
-|P1|[addmm](addmm.md)|训推矩阵乘加与舍入优化|
-|P2|[cat](cat.md)|连续行与跨步拼接|
-|P2|[silu](silu.md)|连续激活与反向|
-|P2|[pow](pow.md)|小整数幂|
-|P2|[foreach](foreach.md)|优化器批量张量更新|
-|P2|[mul](mul.md)|矩形广播乘法|
-|P2|[add](add.md)|广播加法与原地语义|
+|优先|[IndexAdd](index_add.md)、[IndexPut](index_put.md)|原地与非原地、分组累加共用实现。IndexPut 特有写入语义另评估|
+|优先融合|[AddAddSiLU](https://github.com/ZYX223/FlagGems/tree/f00f25c48a4e2b5102349642a3cd11bae3409b2f/add_add_silu)|昇腾与海光联合评估|
+|独立候选|[IndexSelect](index_select.md)、[Cat](cat.md)、[SiLU](silu.md)|保留选行候选、独立跨步拼接、训练反向|
+|矩阵|[MM](mm.md)、[AddMM](addmm.md)|共享部分只提交一次，输出激活随 AddMM 评估|
+|融合评估|[双索引加法与激活](https://github.com/ZYX223/FlagGems/tree/f00f25c48a4e2b5102349642a3cd11bae3409b2f/gather_gather_add_silu)、[双索引拼接](https://github.com/ZYX223/FlagGems/tree/f00f25c48a4e2b5102349642a3cd11bae3409b2f/gather_concat)|推理激活与训练拼接分别验证|
+|先核差异|[Pow](pow.md)、[Foreach](foreach.md)、[Mul](mul.md)、[Add](add.md)|按实际独立调用决定是否提交|
+|复用官方|[LayerNorm](layernorm.md)|反向 #4916、残差融合 #4930 已合入，切换前核对平台差异|
+|保留项目|[Cat 与舍入](https://github.com/ZYX223/FlagGems/tree/f00f25c48a4e2b5102349642a3cd11bae3409b2f/cat_rne)、[激活与打包](https://github.com/ZYX223/FlagGems/tree/f00f25c48a4e2b5102349642a3cd11bae3409b2f/packed_mlp)|保留模型作用域及平台精度约束|
 
-P0–P2 表示准备顺序。复现分支保存历史实现及依赖，不能直接整分支合入上游。提交时从官方主线提取单项差异，补正确性、实际派发和性能对照。比较 PyTorch、官方与候选，分开记录官方输入和模型补充输入。
+复现分支保存历史实现及依赖，不能直接整分支合入上游。提交时从官方主线提取单项差异，补正确性、实际派发和性能对照。
 
 ## 训推融合
 
