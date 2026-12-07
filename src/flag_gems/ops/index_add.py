@@ -393,6 +393,10 @@ def _launch_index_add(out, dim, index, src, alpha):
 
 
 def index_add(inp, dim, index, src, alpha=1):
+    return _index_add(inp, dim, index, src, alpha, _launch_index_add)
+
+
+def _index_add(inp, dim, index, src, alpha, launch):
     logger.debug("GEMS INDEX_ADD")
     dim = _validate_index_add_args(inp, dim, index, src)
     alpha = _normalize_index_add_alpha(inp, alpha)
@@ -407,11 +411,15 @@ def index_add(inp, dim, index, src, alpha=1):
     out = work_inp.float() if needs_cast else work_inp.clone()
     if needs_cast:
         work_src = work_src.float()
-    _launch_index_add(out, dim, index, work_src, alpha)
+    launch(out, dim, index, work_src, alpha)
     return out.to(inp.dtype) if needs_cast else out
 
 
 def index_add_(inp, dim, index, src, alpha=1):
+    return _index_add_inplace(inp, dim, index, src, alpha, _launch_index_add)
+
+
+def _index_add_inplace(inp, dim, index, src, alpha, launch):
     logger.debug("GEMS INDEX_ADD_")
     dim = _validate_index_add_args(inp, dim, index, src)
     alpha = _normalize_index_add_alpha(inp, alpha)
@@ -434,7 +442,7 @@ def index_add_(inp, dim, index, src, alpha=1):
     out = work_inp.float() if needs_cast else work_inp
     if needs_cast:
         work_src = work_src.float()
-    _launch_index_add(out, dim, index, work_src, alpha)
+    launch(out, dim, index, work_src, alpha)
     if out is not inp:
         inp.copy_(out.to(inp.dtype) if needs_cast else out)
     return inp

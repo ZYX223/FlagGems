@@ -22,6 +22,8 @@ import torch
 from flag_gems.utils.code_cache import code_cache_dir
 from flag_gems.utils.code_utils import IndentedBuffer, write_atomic
 
+from .grouped_index_accumulate import grouped_index_accumulate
+
 logger = logging.getLogger(__name__)
 
 
@@ -499,6 +501,13 @@ def index_put_(inp, indices, values, accumulate=False):
 
 def _index_put_impl_(inp, indices, values, accumulate=False, unsafe=False):
     logger.debug("GEMS_MTHREADS INDEX_PUT_IMPL_")
+    if (
+        accumulate
+        and len(indices) == 1
+        and indices[0] is not None
+        and grouped_index_accumulate(inp, indices[0], values, dim=0)
+    ):
+        return inp
 
     # The `unsafe` parameter is a hint to PyTorch for bounds checking.
     # Our implementation always performs bounds checking, so we ignore this parameter.
