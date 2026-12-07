@@ -1,0 +1,15 @@
+{
+  "configs/flaggems/locks/inference/910c.json": "bff4b92e366f79a61daf6a791dd1dc0476b76aac",
+  "configs/flaggems/locks/inference/bw1101.json": "e566b65d7c45cd5ededdbf38a7420bcefa91c3fc",
+  "configs/flaggems/locks/inference/c550.json": "f2ee0bbaaa959adfce55a5cba5d7f9ab79b7fa6c",
+  "configs/flaggems/locks/inference/ppu-zw810e.json": "a7fff12a625a4d03ff73f01679da6ffb0cd5e62a",
+  "configs/flaggems/locks/inference/s5000.json": "3e5eb5bca62978697775792c7127a4d22d5fb7cc",
+  "configs/flaggems/locks/training/810e-clip-six.json": "1cd6908599675dbd4db00a50be14c74c1d9f9ec8",
+  "configs/flaggems/locks/training/910c-source-mm.json": "0ef061d4bfe745798041794a985cba0991c78717",
+  "configs/flaggems/locks/training/910c-v16-hybrid-mm.json": "17acb8102616d681c376e8ba8f8622d500720f46",
+  "configs/flaggems/locks/training/bw1101-mm-full-store.json": "970217ef88f440020eddd9848238ed1a805b65e1",
+  "configs/flaggems/locks/training/bw1101-native-dw.json": "970217ef88f440020eddd9848238ed1a805b65e1",
+  "configs/flaggems/locks/training/c550-c03e.json": "ccd46c13b900e7c9acf70bf66546b331cf04eeb1",
+  "configs/flaggems/locks/training/s5000-0e8.json": "7c60d8e726863d3681983edafda1d19ec7d0144d",
+  "configs/flaggems/locks/training/s5000-dual80-ln.json": "770c5b6007c2a7f0ec9caaae14b9c9a9fb85fd12"
+}
