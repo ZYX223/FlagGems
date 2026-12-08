@@ -24,6 +24,16 @@ from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import broadcastable_to, libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
 
+from ._matrix import (
+    _ENABLED,
+    _GRAPH_ROWS,
+    _tf32_trunc,
+    dot_precision,
+    native_addmm,
+    s5000_tf32,
+    unit_scalars,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -66,29 +76,19 @@ def _prepare_bias(bias, out):
     return bias, bias.stride(0), bias.stride(1), False, False
 
 
-@libentry()
-@libtuner(
-    configs=[
-        triton.Config(
-            {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 16},
-            num_stages=1,
-            num_warps=8,
-        ),
-        triton.Config(
-            {"BLOCK_SIZE_M": 256, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 16},
-            num_stages=1,
-            num_warps=16,
-        ),
-        triton.Config(
-            {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 32},
-            num_stages=1,
-            num_warps=4,
-        ),
-    ],
-    key=["M", "N", "K"],
-    warmup=5,
-    rep=5,
-)
+def _prune_fma_configs(configs, nargs, **meta):
+    precision = meta.get("FLOAT32_PRECISION", nargs.get("FLOAT32_PRECISION", "ieee"))
+    if precision != "tf32":
+        return configs
+    # This SQMMA configuration corrupts FP32 TF32 output on MUSA. It remains
+    # valid for IEEE; do not let a timing winner override numerical legality.
+    return [
+        config
+        for config in configs
+        if not (config.kwargs["BLOCK_SIZE_K"] == 32 and config.num_warps == 4)
+    ]
+
+
 @triton.jit(do_not_specialize=["alpha", "beta"])
 def addmm_kernel(
     a_ptr,
@@ -114,6 +114,7 @@ def addmm_kernel(
     BIAS_IS_VECTOR: tl.constexpr,
     BIAS_IS_SCALAR: tl.constexpr,
     IS_FP64: tl.constexpr = False,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     pid_m = ext.program_id(0)
     pid_n = ext.program_id(1)
@@ -141,7 +142,7 @@ def addmm_kernel(
         if IS_FP64:
             a = a.to(tl.float32)
             b = b.to(tl.float32)
-        accumulator += tl.dot(a, b, allow_tf32=False)
+        accumulator += tl.dot(a, b, input_precision=FLOAT32_PRECISION)
         a_ptrs += BLOCK_SIZE_K * stride_ak
         b_ptrs += BLOCK_SIZE_K * stride_bk
 
@@ -164,6 +165,34 @@ def addmm_kernel(
     accumulator = accumulator * alpha + bias * beta
     c = accumulator.to(c_ptr.dtype.element_ty)
     tl.store(c_ptrs, c, mask=c_mask)
+
+
+_addmm_raw_kernel = addmm_kernel
+addmm_kernel = libentry()(
+    libtuner(
+        configs=[
+            triton.Config(
+                {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 16},
+                num_stages=1,
+                num_warps=8,
+            ),
+            triton.Config(
+                {"BLOCK_SIZE_M": 256, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 16},
+                num_stages=1,
+                num_warps=16,
+            ),
+            triton.Config(
+                {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 32},
+                num_stages=1,
+                num_warps=4,
+            ),
+        ],
+        key=["M", "N", "K", "FLOAT32_PRECISION"],
+        prune_configs_by={"early_config_prune": _prune_fma_configs},
+        warmup=5,
+        rep=5,
+    )(_addmm_raw_kernel)
+)
 
 
 def addmm_fma(bias, mat1, mat2, *, beta=1, alpha=1, out=None):
@@ -227,6 +256,7 @@ def addmm_fma(bias, mat1, mat2, *, beta=1, alpha=1, out=None):
             BIAS_IS_VECTOR=bias_is_vector,
             BIAS_IS_SCALAR=bias_is_scalar,
             IS_FP64=mat1.dtype == torch.float64,
+            FLOAT32_PRECISION=dot_precision(mat1, mat2),
         )
     return out
 
@@ -400,8 +430,129 @@ def _addmm_impl(bias, mat1, mat2, out, beta, alpha):
     return addmm_fma(bias, mat1, mat2, alpha=alpha, beta=beta, out=out)
 
 
+@libentry()
+@triton.jit
+def _four_feature_addmm(
+    A,
+    B,
+    Bias,
+    Out,
+    M: tl.constexpr,
+    N: tl.constexpr,
+    BM: tl.constexpr,
+    BN: tl.constexpr,
+):
+    rows = tl.program_id(0) * BM + tl.arange(0, BM)
+    cols = tl.program_id(1) * BN + tl.arange(0, BN)
+    acc = tl.full((BM, BN), 0, tl.float32)
+    for k in tl.static_range(4):
+        a = _tf32_trunc(tl.load(A + rows * 4 + k, rows < M, other=0.0))
+        b = _tf32_trunc(tl.load(B + cols * 4 + k, cols < N, other=0.0))
+        acc = tl.fma(a[:, None], b[None, :], acc)
+    bias = tl.load(Bias + cols, cols < N, other=0.0)
+    tl.store(
+        Out + rows[:, None] * N + cols[None, :],
+        acc + bias[None, :],
+        (rows[:, None] < M) & (cols[None, :] < N),
+    )
+
+
+def _four_feature_addmm_impl(bias, a, b, beta, alpha):
+    if not _ENABLED or a.ndim != 2 or a.shape[1] != 4 or a.shape[0] not in _GRAPH_ROWS:
+        return None
+    if (
+        b.shape != (4, 512)
+        or a.stride() != (4, 1)
+        or b.stride() != (1, 4)
+        or bias.shape != (512,)
+        or bias.stride() != (1,)
+        or not unit_scalars(beta, alpha)
+    ):
+        return None
+    if not s5000_tf32(a, b, bias):
+        return None
+    with torch_device_fn.device(a.device):
+        m, n = a.shape[0], b.shape[1]
+        out = torch.empty((m, n), device=a.device, dtype=a.dtype)
+        _four_feature_addmm[(triton.cdiv(m, 16), triton.cdiv(n, 256))](
+            a, b, bias, out, m, n, 16, 256, num_warps=4
+        )
+    return out
+
+
+def _can_use_addmm_fp32_tall(bias, mat1, mat2, beta, alpha):
+    if (
+        not unit_scalars(beta, alpha)
+        or mat1.ndim != 2
+        or mat2.ndim != 2
+        or bias.ndim != 1
+    ):
+        return False
+    M, K = mat1.shape
+    K2, N = mat2.shape
+    # Bound the fast path to the benchmarked N/K, aspect ratio, and output size.
+    if N != 512 or K not in (512, 1536) or K != K2 or not 32 * N <= M <= 327660:
+        return False
+    if (
+        any(
+            t.layout != torch.strided or t.storage_offset() != 0
+            for t in (bias, mat1, mat2)
+        )
+        or bias.shape != (N,)
+        or bias.stride() != (1,)
+        or mat1.stride() != (K, 1)
+        or mat2.stride() != (1, K)
+    ):
+        return False
+    return s5000_tf32(mat1, mat2, bias)
+
+
+def _addmm_fp32_tall(bias, mat1, mat2):
+    logger.debug("GEMS_MTHREADS ADDMM_FP32_TALL")
+    M, K = mat1.shape
+    _, N = mat2.shape
+    with torch_device_fn.device(mat1.device):
+        packed = mat2.contiguous()
+        out = torch.empty((M, N), device=mat1.device, dtype=torch.float32)
+        grid = (triton.cdiv(M, 64), triton.cdiv(N, 64))
+        _addmm_raw_kernel[grid](
+            mat1,
+            packed,
+            bias,
+            out,
+            1,
+            1,
+            M,
+            N,
+            K,
+            *mat1.stride(),
+            *packed.stride(),
+            0,
+            1,
+            *out.stride(),
+            BLOCK_SIZE_M=64,
+            BLOCK_SIZE_N=64,
+            BLOCK_SIZE_K=32,
+            BIAS_IS_VECTOR=True,
+            BIAS_IS_SCALAR=False,
+            IS_FP64=False,
+            FLOAT32_PRECISION="tf32",
+            num_warps=8,
+            num_stages=2,
+        )
+    return out
+
+
 def addmm(bias, mat1, mat2, *, beta=1, alpha=1):
+    native = native_addmm(bias, mat1, mat2, beta, alpha)
+    if native is not None:
+        return native
+    narrowed = _four_feature_addmm_impl(bias, mat1, mat2, beta, alpha)
+    if narrowed is not None:
+        return narrowed
     logger.debug("GEMS_MTHREADS ADDMM")
+    if _can_use_addmm_fp32_tall(bias, mat1, mat2, beta, alpha):
+        return _addmm_fp32_tall(bias, mat1, mat2)
     return _addmm_impl(bias, mat1, mat2, None, beta, alpha)
 
 

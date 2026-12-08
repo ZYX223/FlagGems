@@ -54,8 +54,20 @@ def zeros(size, *, dtype=None, layout=None, device=None, pin_memory=None):
     return out
 
 
+# Capture before FlagGems installs its override. Linear writes require dense rows.
+_key = torch._C.DispatchKey.PrivateUse1
+_get_kernel = getattr(torch._C, "_dispatch_get_computed_kernel_for_dispatch_key", None)
+_native_zero = _get_kernel("aten::zero_", _key) if _get_kernel else None
+
+
 def zero_(x: torch.Tensor) -> torch.Tensor:
     logger.debug("GEMS_MTHREADS ZERO_")
+    if not x.is_contiguous() or x.is_conj() or x.is_neg():
+        if _native_zero is None:
+            return x.copy_(torch.zeros_like(x, memory_format=torch.contiguous_format))
+        return _native_zero.call_boxed(torch._C.DispatchKeySet(_key), x)
+    if not x.numel():
+        return x
     N = x.numel()
     grid_fn = lambda meta: (triton.cdiv(N, meta["BLOCK_SIZE"]),)
     with torch_device_fn.device(x.device):

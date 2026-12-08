@@ -25,6 +25,15 @@ from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
 
+from ._matrix import (
+    _ENABLED,
+    _GRAPH_ROWS,
+    _tf32_trunc,
+    dot_precision,
+    native_mm,
+    s5000_tf32,
+)
+
 logger = logging.getLogger(__name__)
 
 EXPAND_CONFIG_FILENAME = os.path.normpath(
@@ -66,8 +75,8 @@ def prev_multiple_of(a, b):
 @libentry()
 @libtuner(
     configs=runtime.get_tuned_config("mm"),
-    key=["M", "N", "K", "stride_am", "stride_bk"],
-    strategy=["align32", "align32", "align32", "align32", "align32"],
+    key=["M", "N", "K", "stride_am", "stride_bk", "FLOAT32_PRECISION"],
+    strategy=["align32", "align32", "align32", "align32", "align32", "default"],
     warmup=5,
     rep=5,
     flagtune_op_name="mm",
@@ -94,6 +103,7 @@ def mm_kernel(
     BLOCK_K: tl.constexpr,
     GROUP_M: tl.constexpr,
     IS_FP64: tl.constexpr = False,
+    FLOAT32_PRECISION: tl.constexpr = "ieee",
 ):
     # matrix multiplication
     pid = ext.program_id(0)
@@ -126,9 +136,9 @@ def mm_kernel(
             a = a.to(C.dtype.element_ty)
             b = b.to(C.dtype.element_ty)
         if IS_FP64:
-            acc += tl.dot(a, b, allow_tf32=False)
+            acc += tl.dot(a, b, input_precision=FLOAT32_PRECISION)
         else:
-            acc += tl.dot(a, b, out_dtype=tl.float32, allow_tf32=False)
+            acc += tl.dot(a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION)
 
     # loop peeling
     rk = (prev_multiple + tl.arange(0, BLOCK_K)).to(tl.int64)
@@ -143,9 +153,9 @@ def mm_kernel(
         a = a.to(C.dtype.element_ty)
         b = b.to(C.dtype.element_ty)
     if IS_FP64:
-        acc += tl.dot(a, b, allow_tf32=False)
+        acc += tl.dot(a, b, input_precision=FLOAT32_PRECISION)
     else:
-        acc += tl.dot(a, b, out_dtype=tl.float32, allow_tf32=False)
+        acc += tl.dot(a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION)
 
     acc = acc.to(C.dtype.element_ty)
     # rematerialize rm and rn to save registers
@@ -230,6 +240,203 @@ def get_higher_dtype(a, b):
             return a
 
 
+@libentry()
+@triton.jit
+def _four_feature_mm_part(
+    A, B, Partial, M: tl.constexpr, K: tl.constexpr, BM: tl.constexpr, BK: tl.constexpr
+):
+    rows = tl.program_id(0) * BM + tl.arange(0, BM)
+    split = tl.program_id(1)
+    k = split * BK + tl.arange(0, BK)
+    a = _tf32_trunc(
+        tl.load(
+            A + k[:, None] * M + rows[None, :],
+            (k[:, None] < K) & (rows[None, :] < M),
+            other=0.0,
+        )
+    )
+    for channel in tl.static_range(4):
+        b = _tf32_trunc(tl.load(B + k * 4 + channel, k < K, other=0.0))
+        sums = tl.sum(a * b[:, None], axis=0)
+        tl.store(Partial + split * M * 4 + rows * 4 + channel, sums, rows < M)
+
+
+@libentry()
+@triton.jit
+def _four_feature_mm_finish(
+    Partial,
+    Out,
+    E: tl.constexpr,
+    PARTS: tl.constexpr,
+    BP: tl.constexpr,
+    BE: tl.constexpr,
+):
+    elements = tl.program_id(0) * BE + tl.arange(0, BE)
+    splits = tl.arange(0, BP)
+    values = tl.load(
+        Partial + splits[:, None] * E + elements[None, :],
+        (splits[:, None] < PARTS) & (elements[None, :] < E),
+        other=0.0,
+    )
+    tl.store(Out + elements, tl.sum(values, axis=0), elements < E)
+
+
+def _four_feature_mm_impl(a, b):
+    if (
+        not _ENABLED
+        or a.ndim != 2
+        or a.shape[0] != 512
+        or a.shape[1] not in _GRAPH_ROWS
+    ):
+        return None
+    m, k = a.shape
+    if b.shape != (k, 4) or a.stride() != (1, m) or b.stride() != (4, 1):
+        return None
+    if not s5000_tf32(a, b):
+        return None
+    with torch_device_fn.device(a.device):
+        parts = triton.cdiv(k, 128)
+        partial = torch.empty((parts, m, 4), device=a.device, dtype=a.dtype)
+        out = torch.empty((m, 4), device=a.device, dtype=a.dtype)
+        _four_feature_mm_part[(triton.cdiv(m, 32), parts)](
+            a, b, partial, m, k, 32, 128, num_warps=4
+        )
+        _four_feature_mm_finish[(triton.cdiv(m * 4, 16),)](
+            partial, out, m * 4, parts, triton.next_power_of_2(parts), 16, num_warps=8
+        )
+    return out
+
+
+_MM_SPLIT_K_BLOCK = 64
+_MM_SPLIT_K_PARTS = 16
+_MM_SPLIT_K_WORKSPACE_CAP = 48 * 1024 * 1024
+
+
+@triton.jit
+def _mm_split_k_kernel(
+    A,
+    B,
+    P,
+    M: tl.constexpr,
+    N: tl.constexpr,
+    K: tl.constexpr,
+    STRIDE_AM: tl.constexpr,
+    STRIDE_AK: tl.constexpr,
+    STRIDE_BK: tl.constexpr,
+    STRIDE_BN: tl.constexpr,
+    BLOCK: tl.constexpr,
+    GROUP_M: tl.constexpr,
+    TILES_PER_SPLIT: tl.constexpr,
+):
+    pid = tl.program_id(0)
+    split = tl.program_id(1)
+    grid_m: tl.constexpr = M // BLOCK
+    grid_n: tl.constexpr = N // BLOCK
+    width: tl.constexpr = GROUP_M * grid_n
+    group_first_m = pid // width * GROUP_M
+    group_size_m = tl.minimum(grid_m - group_first_m, GROUP_M)
+    pid_m = group_first_m + pid % group_size_m
+    pid_n = (pid % width) // group_size_m
+    rm = (pid_m * BLOCK + tl.arange(0, BLOCK)).to(tl.int64)
+    rn = (pid_n * BLOCK + tl.arange(0, BLOCK)).to(tl.int64)
+    input_k = tl.arange(0, BLOCK).to(tl.int64)
+    first_k = split * TILES_PER_SPLIT * BLOCK
+    stop_k = tl.minimum(first_k + TILES_PER_SPLIT * BLOCK, K)
+    last_k = tl.cdiv(stop_k, BLOCK) * BLOCK - BLOCK
+    acc = tl.zeros((BLOCK, BLOCK), dtype=tl.float32)
+    for start_k in range(first_k, last_k, BLOCK):
+        rk = start_k + input_k
+        a = tl.load(A + rm[:, None] * STRIDE_AM + rk[None, :] * STRIDE_AK)
+        b = tl.load(B + rk[:, None] * STRIDE_BK + rn[None, :] * STRIDE_BN)
+        acc += tl.dot(a, b, out_dtype=tl.float32, input_precision="tf32")
+    rk = last_k + input_k
+    a = tl.load(
+        A + rm[:, None] * STRIDE_AM + rk[None, :] * STRIDE_AK,
+        mask=rk[None, :] < stop_k,
+        other=0.0,
+    )
+    b = tl.load(
+        B + rk[:, None] * STRIDE_BK + rn[None, :] * STRIDE_BN,
+        mask=rk[:, None] < stop_k,
+        other=0.0,
+    )
+    acc += tl.dot(a, b, out_dtype=tl.float32, input_precision="tf32")
+    tl.store(P + split.to(tl.int64) * M * N + rm[:, None] * N + rn[None, :], acc)
+
+
+@triton.jit
+def _mm_split_k_reduce_kernel(
+    P, C, OUTPUT_ELEMENTS: tl.constexpr, SPLITS: tl.constexpr, BLOCK: tl.constexpr
+):
+    offsets = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    mask = offsets < OUTPUT_ELEMENTS
+    acc = tl.zeros((BLOCK,), dtype=tl.float32)
+    for split in tl.static_range(SPLITS):
+        acc += tl.load(P + split * OUTPUT_ELEMENTS + offsets, mask=mask, other=0.0)
+    tl.store(C + offsets, acc, mask=mask)
+
+
+def _can_use_mm_split_k(a, b, M, N, K):
+    block = _MM_SPLIT_K_BLOCK
+    if not (131072 <= K <= 327680 and 512 <= N <= 1536 and 64 <= M <= 512):
+        return False
+    if M % block or N % block:
+        return False
+    tiles = (M // block) * (N // block)
+    if (
+        not 64 <= tiles <= 192
+        or _MM_SPLIT_K_PARTS * M * N * 4 > _MM_SPLIT_K_WORKSPACE_CAP
+    ):
+        return False
+    if (
+        b.shape[0] != K
+        or a.layout != torch.strided
+        or b.layout != torch.strided
+        or a.stride() != (1, M)
+        or b.stride() != (N, 1)
+        or a.storage_offset() != 0
+        or b.storage_offset() != 0
+    ):
+        return False
+    return s5000_tf32(a, b)
+
+
+def _mm_split_k(a, b, M, N, K):
+    block = _MM_SPLIT_K_BLOCK
+    splits = _MM_SPLIT_K_PARTS
+    tiles = (M // block) * (N // block)
+    tiles_per_split = triton.cdiv(triton.cdiv(K, block), splits)
+    logger.debug("GEMS_MTHREADS MM_SPLIT_K_16")
+    with torch_device_fn.device(a.device):
+        partial = torch.empty((splits, M, N), device=a.device, dtype=torch.float32)
+        c = torch.empty((M, N), device=a.device, dtype=torch.float32)
+        _mm_split_k_kernel[(tiles, splits)](
+            a,
+            b,
+            partial,
+            M,
+            N,
+            K,
+            *a.stride(),
+            *b.stride(),
+            block,
+            8,
+            tiles_per_split,
+            num_warps=4,
+            num_stages=2,
+        )
+        _mm_split_k_reduce_kernel[(triton.cdiv(M * N, 256),)](
+            partial,
+            c,
+            M * N,
+            splits,
+            256,
+            num_warps=4,
+            num_stages=1,
+        )
+    return c
+
+
 def mm_fma(a, b):
     logger.debug("GEMS_MTHREADS MM_FMA")
     device = a.device
@@ -266,6 +473,7 @@ def mm_fma(a, b):
             dtype=str(a.dtype).split(".")[-1],
             GROUP_M=8,
             IS_FP64=a.dtype == torch.float64,
+            FLOAT32_PRECISION=dot_precision(a, b),
         )
     return c
 
@@ -328,6 +536,7 @@ def mm_out(a, b, *, out):
             dtype=str(a.dtype).split(".")[-1],
             GROUP_M=8,
             IS_FP64=a.dtype == torch.float64,
+            FLOAT32_PRECISION=dot_precision(a, b),
         )
     return c
 
@@ -425,6 +634,12 @@ def mm_sqmma(A, B, M, N, K):
 
 
 def mm(a, b):
+    native = native_mm(a, b)
+    if native is not None:
+        return native
+    narrowed = _four_feature_mm_impl(a, b)
+    if narrowed is not None:
+        return narrowed
     a_dtype = a.dtype
     b_dtype = b.dtype
     M, K = a.shape
@@ -433,6 +648,9 @@ def mm(a, b):
         c_dtype = get_higher_dtype(a_dtype, b_dtype)
         c = torch.empty((M, N), device=a.device, dtype=c_dtype)
         return gemv_mm(a, b, c, M, K)
+
+    if _can_use_mm_split_k(a, b, M, N, K):
+        return _mm_split_k(a, b, M, N, K)
 
     if is_sqmma_compatible(a, b, N, K):
         return mm_sqmma(

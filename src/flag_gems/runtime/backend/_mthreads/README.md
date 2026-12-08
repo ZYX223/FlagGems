@@ -1,0 +1,34 @@
+# Moore Threads operator development
+
+Start with the operator in [ops](ops). Export its implementation under the
+same Python name in [ops/__init__.py](ops/__init__.py). FlagGems selects the
+active vendor's implementation before building the ATen registration table.
+Keep portable implementations in `flag_gems.ops`. New schemas implemented
+only on this backend can be listed in `EXTRA_OP_CONFIG`, as for foreach.
+
+| Operation | Implementation |
+| --- | --- |
+| MM, AddMM | [mm.py](ops/mm.py), [addmm.py](ops/addmm.py), [shared precision and routing checks](ops/_matrix.py) |
+| Indexed reads, accumulation and backward writes | [index_select.py](ops/index_select.py), [index_add.py](ops/index_add.py), [index_put.py](ops/index_put.py), [grouped accumulation](ops/grouped_index_accumulate.py) |
+| Concatenation, powers and activations | [cat.py](ops/cat.py), [pow.py](ops/pow.py), [silu.py](ops/silu.py) |
+| LayerNorm backward | [layernorm.py](ops/layernorm.py) |
+| Batched optimizer operations and zeroing | [foreach.py](ops/foreach.py), [zeros.py](ops/zeros.py) |
+
+Keep device tuning in [tune_configs.yaml](tune_configs.yaml) and
+[heuristics_config_utils.py](heuristics_config_utils.py).
+
+## S5000 training
+
+The GraphCast runner sets `S5000_HYBRID_NATIVE_MATRIX=1` before import.
+This opts into measured matrix and index routes, including TorchMUSA calls.
+Matrix routing also checks the device, TF32 policy, dtype, layout and shape.
+Keep the native `mm.out`, `addmm.out` and `index_add.out` bindings available
+when using this mode. Count native calls separately in coverage reports.
+
+Run the focused tests from the repository root in the S5000 container with
+PyTorch/MUSA 2.9, FlagTree 0.6.0 and pytest installed.
+
+```sh
+GEMS_VENDOR=mthreads FLAGTREE_BACKEND=mthreads S5000_HYBRID_NATIVE_MATRIX=1 \
+  PYTHONPATH="$PWD/src:$PYTHONPATH" python -m pytest -q tests/test_mthreads_*backend.py
+```
