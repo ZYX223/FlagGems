@@ -18,18 +18,17 @@ import os
 import torch
 import triton
 import triton.language as tl
-from triton.tools.tensor_descriptor import TensorDescriptor
-
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import broadcastable_to, libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
+from triton.tools.tensor_descriptor import TensorDescriptor
 
 from ._matrix import (
     _ENABLED,
     _GRAPH_ROWS,
     _tf32_trunc,
     dot_precision,
-    native_addmm,
+    route_addmm,
     s5000_tf32,
     unit_scalars,
 )
@@ -544,9 +543,9 @@ def _addmm_fp32_tall(bias, mat1, mat2):
 
 
 def addmm(bias, mat1, mat2, *, beta=1, alpha=1):
-    native = native_addmm(bias, mat1, mat2, beta, alpha)
-    if native is not None:
-        return native
+    routed = route_addmm(bias, mat1, mat2, beta, alpha)
+    if routed is not None:
+        return routed
     narrowed = _four_feature_addmm_impl(bias, mat1, mat2, beta, alpha)
     if narrowed is not None:
         return narrowed

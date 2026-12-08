@@ -59,33 +59,37 @@ def test_four_feature_forward_and_gradient(matrix):
 
 def test_native_routing_guards(matrix, monkeypatch):
     _, _, routes, policy = matrix
+    monkeypatch.setattr(routes, "_MATRIX90", False)
     a = torch.randn((6048, 512), device="musa")
     b = torch.randn((512, 512), device="musa")
     bias = torch.randn((512,), device="musa")
-    assert routes.native_mm(a, b.T) is None
-    assert routes.native_addmm(bias, a, b, 1, 1) is None
-    assert routes.native_addmm(bias, a, b.T, 1, 2) is None
-    assert routes.native_mm(a[:-1], b) is None
+    assert routes.route_mm(a, b.T) is None
+    assert routes.route_addmm(bias, a, b, 1, 1) is None
+    assert routes.route_addmm(bias, a, b.T, 1, 2) is None
+    assert routes.route_mm(a[:-1], b) is None
     ref_mm, ref_addmm = torch.mm(a, b), torch.addmm(bias, a, b.T)
     grad = torch.randn_like(ref_addmm)
     # Compute the reference on the same autograd path. Priming muDNN with
     # grad.T @ a on the caller thread can change first-backward precision.
     ref_weight = b.detach().requires_grad_()
+    # Warm the autograd worker before comparing steady-state routes. On
+    # muDNN 4.3 its first backward may use IEEE despite TF32 being enabled.
+    torch.autograd.grad(torch.addmm(bias, a, ref_weight.T), ref_weight, grad)
     torch.addmm(bias, a, ref_weight.T).backward(grad)
     with flag_gems.use_gems(include=["mm", "addmm"]):
-        torch.testing.assert_close(routes.native_mm(a, b), ref_mm)
-        torch.testing.assert_close(routes.native_addmm(bias, a, b.T, 1, 1), ref_addmm)
+        torch.testing.assert_close(routes.route_mm(a, b), ref_mm)
+        torch.testing.assert_close(routes.route_addmm(bias, a, b.T, 1, 1), ref_addmm)
         b.requires_grad_()
         result = torch.addmm(bias, a, b.T)
         torch.testing.assert_close(result, ref_addmm)
         result.backward(grad)
         torch.testing.assert_close(b.grad, ref_weight.grad, rtol=0, atol=0)
     monkeypatch.setattr(routes, "_ENABLED", False)
-    assert routes.native_mm(a, b) is None
+    assert routes.route_mm(a, b) is None
     monkeypatch.setattr(routes, "_ENABLED", True)
     monkeypatch.setattr(policy, "allow_tf32", False)
     assert routes.dot_precision(a, b) == "ieee"
-    assert routes.native_mm(a, b) is None
+    assert routes.route_mm(a, b) is None
 
 
 def test_split_k_tail_and_tall_addmm(matrix):
@@ -108,3 +112,38 @@ def test_split_k_tail_and_tall_addmm(matrix):
     policy.allow_tf32 = False
     assert not mm._can_use_mm_split_k(a, b, m, n, k)
     assert not addmm._can_use_addmm_fp32_tall(bias, x, w, 1, 1)
+
+
+@pytest.mark.parametrize("rows,width", [(8194, 512), (6048, 83)])
+def test_descriptor_training(matrix, monkeypatch, rows, width):
+    _, _, routes, _ = matrix
+    monkeypatch.setattr(routes, "_MATRIX90", True)
+
+    def unexpected_native(*args):
+        pytest.fail("the measured descriptor path must not call a vendor GEMM")
+
+    monkeypatch.setattr(routes, "_native_out", unexpected_native)
+    x = torch.randn(rows, 512, device="musa", requires_grad=True)
+    w = torch.randn(width, 512, device="musa", requires_grad=True)
+    bias = torch.randn(width, device="musa")
+    ref = torch.addmm(bias, x, w.T)
+    grad = torch.randn_like(ref)
+    ref_dx, ref_dw = torch.autograd.grad(ref, (x, w), grad)
+    with flag_gems.use_gems(include=["mm", "addmm"]):
+        out = torch.addmm(bias, x, w.T)
+        dx, dw = torch.autograd.grad(out, (x, w), grad)
+    for actual, expected in ((out, ref), (dx, ref_dx), (dw, ref_dw)):
+        # Split-K changes the FP32 reduction order. Check the complete tensor.
+        assert (actual - expected).norm() <= 1e-3 * expected.norm()
+
+
+def test_descriptor_guards(matrix, monkeypatch):
+    _, _, routes, policy = matrix
+    monkeypatch.setattr(routes, "_MATRIX90", True)
+    x = torch.empty((6048, 512), device="musa")
+    w = torch.empty((512, 512), device="musa")
+    bias = torch.empty(512, device="musa")
+    assert routes.route_addmm(bias, x, w.T, 0, 1) is None
+    assert routes.route_mm(x[:-1], w) is None
+    policy.allow_tf32 = False
+    assert routes.route_mm(x, w) is None

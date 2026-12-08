@@ -32,3 +32,12 @@ PyTorch/MUSA 2.9, FlagTree 0.6.0 and pytest installed.
 GEMS_VENDOR=mthreads FLAGTREE_BACKEND=mthreads S5000_HYBRID_NATIVE_MATRIX=1 \
   PYTHONPATH="$PWD/src:$PYTHONPATH" python -m pytest -q tests/test_mthreads_*backend.py
 ```
+
+For the measured PH1 training signatures, set `S5000_MATRIX90=1` alongside
+the hybrid switch before importing FlagGems. [The routing checks](ops/_matrix.py)
+retain six native signatures. [The TF32 kernels](ops/_tf32.py) use tensor
+descriptors, fuse the forward bias and split long weight reductions into 16
+FP32 partials. Four-feature projections keep their existing specialized paths.
+Unmatched inputs still use the ordinary backend. This mode requires the
+MThreads FlagTree descriptor implementation. Verify both launch counts and
+full training time when changing the routing table.

@@ -23,10 +23,12 @@ from contextlib import nullcontext
 import torch
 import triton
 import triton.language as tl
-
 from flag_gems.runtime import torch_device_fn
 
+from ._tf32 import descriptor_mm
+
 _ENABLED = os.environ.get("S5000_HYBRID_NATIVE_MATRIX") == "1"
+_MATRIX90 = os.environ.get("S5000_MATRIX90") == "1"
 _OBSERVE = os.environ.get("S5000_HYBRID_OBSERVE") == "1"
 _NATIVE = threading.local()
 _VERIFIED_REGISTRARS = {}
@@ -190,7 +192,9 @@ def _native_out(operator, case, *args):
         _NATIVE.active = False
 
 
-def native_mm(a, b):
+# Within the measured signature tables retain only the two largest
+# 1536-wide projections and their two gradients on the native path.
+def route_mm(a, b):
     if not _hybrid_active() or a.ndim != 2 or b.ndim != 2:
         return None
     m, k = a.shape
@@ -204,6 +208,8 @@ def native_mm(a, b):
     else:
         return None
     if case and s5000_tf32(a, b):
+        if _MATRIX90 and not (n == 1536 and max(m, k) >= 131072):
+            return descriptor_mm(a, b)
         return _native_out("mm", case, a, b)
     return None
 
@@ -216,7 +222,7 @@ def unit_scalars(beta, alpha):
     )
 
 
-def native_addmm(bias, a, b, beta, alpha):
+def route_addmm(bias, a, b, beta, alpha):
     if (
         not _hybrid_active()
         or not unit_scalars(beta, alpha)
@@ -236,5 +242,7 @@ def native_addmm(bias, a, b, beta, alpha):
         and b.stride() == (1, k)
         and s5000_tf32(a, b, bias)
     ):
+        if _MATRIX90 and not (k == 1536 and m >= 131072):
+            return descriptor_mm(a, b, bias)
         return _native_out("addmm", case, bias, a, b)
     return None

@@ -18,21 +18,21 @@ import os
 import torch
 import triton
 import triton.language as tl
-from triton.tools.tensor_descriptor import TensorDescriptor
-
 from flag_gems import runtime
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
+from triton.tools.tensor_descriptor import TensorDescriptor
 
 from ._matrix import (
     _ENABLED,
     _GRAPH_ROWS,
     _tf32_trunc,
     dot_precision,
-    native_mm,
+    route_mm,
     s5000_tf32,
 )
+from ._tf32 import _mm_split_k_reduce_kernel
 
 logger = logging.getLogger(__name__)
 
@@ -364,18 +364,6 @@ def _mm_split_k_kernel(
     tl.store(P + split.to(tl.int64) * M * N + rm[:, None] * N + rn[None, :], acc)
 
 
-@triton.jit
-def _mm_split_k_reduce_kernel(
-    P, C, OUTPUT_ELEMENTS: tl.constexpr, SPLITS: tl.constexpr, BLOCK: tl.constexpr
-):
-    offsets = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-    mask = offsets < OUTPUT_ELEMENTS
-    acc = tl.zeros((BLOCK,), dtype=tl.float32)
-    for split in tl.static_range(SPLITS):
-        acc += tl.load(P + split * OUTPUT_ELEMENTS + offsets, mask=mask, other=0.0)
-    tl.store(C + offsets, acc, mask=mask)
-
-
 def _can_use_mm_split_k(a, b, M, N, K):
     block = _MM_SPLIT_K_BLOCK
     if not (131072 <= K <= 327680 and 512 <= N <= 1536 and 64 <= M <= 512):
@@ -634,9 +622,9 @@ def mm_sqmma(A, B, M, N, K):
 
 
 def mm(a, b):
-    native = native_mm(a, b)
-    if native is not None:
-        return native
+    routed = route_mm(a, b)
+    if routed is not None:
+        return routed
     narrowed = _four_feature_mm_impl(a, b)
     if narrowed is not None:
         return narrowed
