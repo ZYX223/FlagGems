@@ -41,3 +41,11 @@ FP32 partials. Four-feature projections keep their existing specialized paths.
 Unmatched inputs still use the ordinary backend. This mode requires the
 MThreads FlagTree descriptor implementation. Verify both launch counts and
 full training time when changing the routing table.
+
+For immutable GraphCast edges only, `S5000_STATIC_INDICES=1` enables a
+bounded per-thread cache in [grouped_index_accumulate.py](ops/grouped_index_accumulate.py).
+It reuses checked bounds and stable row groups on the same stream. New owners,
+slices and ordinary in-place mutations cause a fresh check. Leave this off
+for tensors writable through external buffers, storage aliases or `.data`
+because those writes can bypass version tracking. Inference tensors without
+version counters always use fresh checks.

@@ -23,6 +23,8 @@ from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import libentry
 from flag_gems.utils import triton_lang_extension as ext
 
+from .grouped_index_accumulate import index_bounds
+
 logger = logging.getLogger(__name__)
 
 
@@ -209,8 +211,8 @@ def _can_select_direct_rows(inp, dim, index):
 def _select_direct_rows(inp, out, index, index_len):
     logger.debug("GEMS_MTHREADS INDEX_SELECT_DIRECT_ROWS")
     batches, rows, features = inp.shape
-    lo, hi = torch.aminmax(index)
-    if lo.item() < 0 or hi.item() >= rows:
+    lo, hi = index_bounds(index)
+    if lo < 0 or hi >= rows:
         raise IndexError("index_select index out of range")
     row_count = batches * index_len
     block_rows = 4

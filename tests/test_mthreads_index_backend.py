@@ -130,3 +130,31 @@ def test_bfloat16_repeated_rows_preserve_view():
         with pytest.raises(RuntimeError):
             dst.index_add_(0, index, src[:, :2])
     torch.testing.assert_close(dst, expected, rtol=0, atol=0)
+
+
+@pytest.mark.index_add
+def test_static_indices_reuse_views_and_invalidate(monkeypatch):
+    backend = importlib.import_module(flag_gems.index_add_.__module__)
+    plans = importlib.import_module(".grouped_index_accumulate", backend.__package__)
+    monkeypatch.setattr(plans, "_STATIC", True)
+    x = torch.tensor([2, 0, 2, 1], device=flag_gems.device)
+
+    def groups(view, rows=3):
+        return plans._cached(view, rows, plans._groups)
+
+    first = groups(x[:3])
+    assert groups(x[:3]) is first
+    assert groups(x[1:]) is not first
+    assert groups(x[:3], 4) is not first
+    assert plans.index_bounds(x[:3]) == (0, 2)
+    x[0] = 0
+    changed = groups(x[:3])
+    assert changed is not first
+    assert changed[1].tolist() == [2, 2, 3]
+    x[1] = -1
+    assert plans.index_bounds(x[:3]) == (-1, 2)
+    with torch.inference_mode():
+        y = x.clone()
+        assert plans.index_bounds(y) == (-1, 2)
+        y[1] = 1
+        assert plans.index_bounds(y) == (0, 2)

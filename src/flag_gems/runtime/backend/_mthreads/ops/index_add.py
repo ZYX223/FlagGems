@@ -23,7 +23,7 @@ from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import dim_compress, libentry
 from flag_gems.utils import triton_lang_extension as ext
 
-from .grouped_index_accumulate import grouped_index_accumulate
+from .grouped_index_accumulate import grouped_index_accumulate, index_bounds
 
 logger = logging.getLogger(__name__)
 
@@ -305,9 +305,12 @@ def index_add_(inp, dim, index, src, alpha=1):
     # inside the Triton kernel. Other backends (kunlunxin, ascend, cambricon) do
     # it in Python instead, which we follow here.
     # Use min/max to avoid allocating full-size boolean tensors.
-    idx_min = index.min().item()
-    idx_max = index.max().item()
-    assert idx_min >= 0 and idx_max < inp_len, "0 <= index < self.size(dim)"
+    if use_direct:
+        idx_min, idx_max = index_bounds(index, separate=True)
+    else:
+        idx_min, idx_max = index.min().item(), index.max().item()
+    if idx_min < 0 or idx_max >= inp_len:
+        raise AssertionError("0 <= index < self.size(dim)")
 
     if use_direct:
         if alpha == 1 and grouped_index_accumulate(inp, index, src, dim=1):

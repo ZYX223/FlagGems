@@ -15,6 +15,9 @@
 """Row-grouped FP32 scatter accumulation for wide, non-overlapping feature rows."""
 
 import os
+import threading
+import weakref
+from collections import OrderedDict
 
 import torch
 import triton
@@ -22,6 +25,73 @@ import triton.language as tl
 
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import libentry
+
+# Opt in only for immutable graph topology. External writes through raw
+# storage or .data bypass PyTorch's version counter and cannot be detected.
+_STATIC = os.getenv("S5000_STATIC_INDICES") == "1"
+_plans = threading.local()
+
+
+def _cached(index, rows, build):
+    if not (
+        _STATIC
+        and index.ndim == 1
+        and index.is_contiguous()
+        and index.dtype in (torch.int32, torch.int64)
+        and index.device.type == "musa"
+        and not index.is_inference()
+        and not index.is_neg()
+    ):
+        return build(index, rows)
+    base = index._base if index._base is not None else index
+    if base.is_inference():
+        return build(index, rows)
+    # Chunk views are recreated during recomputation. Verify the owner as
+    # well as the exact view, version and stream before reusing device data.
+    stream = torch_device_fn.current_stream(index.device)
+    key = (
+        build,
+        rows,
+        id(base),
+        index._version,
+        index.data_ptr(),
+        index.numel(),
+        index.dtype,
+        index.device,
+        stream,
+    )
+    cache = getattr(_plans, "entries", None)
+    if cache is None:
+        cache = _plans.entries = OrderedDict()
+    hit = cache.get(key)
+    if hit is not None and hit[0]() is base:
+        cache.move_to_end(key)
+        return hit[1]
+    value = build(index, rows)
+    cache[key] = (weakref.ref(base), value)
+    if len(cache) > 256:
+        cache.popitem(last=False)
+    return value
+
+
+def _bounds(index, rows):
+    lo, hi = torch.aminmax(index)
+    return lo.item(), hi.item()
+
+
+def index_bounds(index, *, separate=False):
+    if separate and not _STATIC:
+        return index.min().item(), index.max().item()
+    return _cached(index, None, _bounds)
+
+
+def _groups(index, rows):
+    sorted_keys, order = torch.sort(index, stable=True)
+    bounds = torch.arange(1, rows + 1, device=index.device, dtype=index.dtype)
+    ends = torch.searchsorted(sorted_keys, bounds, out_int32=True)
+    counts = torch.diff(ends, prepend=ends.new_zeros(1))
+    # Avoid a long serial loop on other tensors with the same dimensions.
+    return (order, ends) if counts.max().item() <= 256 else None
 
 
 @libentry()
@@ -114,17 +184,14 @@ def grouped_index_accumulate(dst, index, values, *, dim):
         if triton.runtime.driver.active.get_current_target().arch != "ph1":
             return False
         if allow_negative:
-            lo, hi = torch.aminmax(index)
-            if lo.item() < 0 or hi.item() >= rows:
+            lo, hi = index_bounds(index)
+            if lo < 0 or hi >= rows:
                 # Keep the original advanced-index negative and unsafe-bounds handling.
                 return False
         if mesh:
-            sorted_keys, order = torch.sort(index, stable=True)
-            bounds = torch.arange(1, rows + 1, device=dst.device, dtype=index.dtype)
-            ends = torch.searchsorted(sorted_keys, bounds, out_int32=True)
-            counts = torch.diff(ends, prepend=ends.new_zeros(1))
-            # Avoid a long serial loop on other tensors with the same dimensions.
-            if counts.max().item() <= 256:
+            plan = _cached(index, rows, _groups)
+            if plan is not None:
+                order, ends = plan
                 _grouped_index_accumulate_kernel[(rows,)](
                     dst,
                     values,
