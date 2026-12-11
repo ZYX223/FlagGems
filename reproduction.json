@@ -11,5 +11,6 @@
   "configs/flaggems/locks/training/bw1101-native-dw.json": "970217ef88f440020eddd9848238ed1a805b65e1",
   "configs/flaggems/locks/training/c550-c03e.json": "ccd46c13b900e7c9acf70bf66546b331cf04eeb1",
   "configs/flaggems/locks/training/s5000-0e8.json": "7c60d8e726863d3681983edafda1d19ec7d0144d",
-  "configs/flaggems/locks/training/s5000-dual80-ln.json": "770c5b6007c2a7f0ec9caaae14b9c9a9fb85fd12"
+  "configs/flaggems/locks/training/s5000-dual80-ln.json": "770c5b6007c2a7f0ec9caaae14b9c9a9fb85fd12",
+  "configs/flaggems/locks/training/s5000-matrix90.json": "f10fcd867b526c791047718b3b8bdb63ddbe853d"
 }

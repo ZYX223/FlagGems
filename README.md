@@ -8,7 +8,7 @@
 
 ## 本地训推复现
 
-本分支把 12 个已发布的完整源码提交保留为 Git 父提交，另关联 IndexSelect 候选和 910C 模型侧归档。普通单分支克隆即可取到全部对象。不要用浅克隆或网页 ZIP。目录按算子分组，组内沿用 src/flag_gems/ops、fused 和 runtime/backend/_厂商 的原始路径。路径表示原文件位置，平台适用范围看各组来源表。
+本分支的 Git 历史包含 13 个已发布的完整源码提交，另关联 IndexSelect 候选和 910C 模型侧归档。普通单分支克隆即可取到全部对象。不要用浅克隆或网页 ZIP。目录按算子分组，组内沿用 src/flag_gems/ops、fused 和 runtime/backend/_厂商 的原始路径。路径表示原文件位置，平台适用范围看各组来源表。
 
 1. 克隆本分支并验证。已有完整 Fork 可直接使用对应本地仓库路径。
 
@@ -27,7 +27,15 @@ bash scripts/prepare.sh infer --platform c550 --smoke --offline --reproduction-r
 
 3. 将两个输出目录分别填入机器设置的 training_flaggems_source_root 和 inference_flaggems_source_root。沿用原 train.sh / infer.sh。准备工具按本地 GraphCast 配置读取固定 Git 对象，逐文件校验后输出完整源码。它不会读取本分支的工作区改动，也不会自动切换候选。要采用新候选，另建版本并在模型端更新对应锁和派发证据。
 
-[配置与提交对应表](reproduction.json)只供核对。实际选择由 GraphCast 端的 configs/flaggems/sources/reproduction.json 决定。五平台有 8 套训练和 5 套推理锁。BW1101 两套训练共用 FlagGems 提交。BW1101、910C V16 的模型 worker、硬件环境、输入和权重需要另备。H100 Native 不经过本仓库。此分支不能直接向官方发起合并。
+[配置与提交对应表](reproduction.json)只供核对。实际选择由 GraphCast 端的 configs/flaggems/sources/reproduction.json 决定。五平台有 9 套训练和 5 套推理锁。BW1101 两套训练共用 FlagGems 提交。BW1101、910C V16 的模型 worker、硬件环境、输入和权重需要另备。H100 Native 不经过本仓库。此分支不能直接向官方发起合并。
+
+## S5000 Matrix90 训练
+
+在 [sources.csv](sources.csv) 中筛选 `source = s5000-matrix90`。50 条记录按源码文件去重，包含 [52 个配置名称](https://github.com/ZYX223/ai4s_graphcast/blob/88a600dc7c3bfa557c46dee170ddfb563dab0877/ai4s/graphcast/configs/flaggems/training/s5000_dual80_ln_training.yaml) 的入口，以及它们引用的通用实现和共用内核。每行的 `file` 可直接打开 Fork 固定提交中的原文件，`sha256` 与[模型仓库的逐文件锁](https://github.com/ZYX223/ai4s_graphcast/blob/88a600dc7c3bfa557c46dee170ddfb563dab0877/ai4s/graphcast/configs/flaggems/locks/training/s5000-matrix90.json) 对应。
+
+- MM 和 AddMM 的分流见 [\_matrix.py](https://github.com/ZYX223/FlagGems/blob/f10fcd867b526c791047718b3b8bdb63ddbe853d/src/flag_gems/runtime/backend/_mthreads/ops/_matrix.py)。[\_tf32.py](https://github.com/ZYX223/FlagGems/blob/f10fcd867b526c791047718b3b8bdb63ddbe853d/src/flag_gems/runtime/backend/_mthreads/ops/_tf32.py) 包含矩阵乘加偏置、权重梯度的分段计算及归并。特定形状走 TorchMUSA 原生分支。
+- [IndexAdd](https://github.com/ZYX223/FlagGems/blob/f10fcd867b526c791047718b3b8bdb63ddbe853d/src/flag_gems/runtime/backend/_mthreads/ops/index_add.py) 和 [IndexPut](https://github.com/ZYX223/FlagGems/blob/f10fcd867b526c791047718b3b8bdb63ddbe853d/src/flag_gems/runtime/backend/_mthreads/ops/index_put.py) 共用[分组累加](https://github.com/ZYX223/FlagGems/blob/f10fcd867b526c791047718b3b8bdb63ddbe853d/src/flag_gems/runtime/backend/_mthreads/ops/grouped_index_accumulate.py)。[foreach.py](https://github.com/ZYX223/FlagGems/blob/f10fcd867b526c791047718b3b8bdb63ddbe853d/src/flag_gems/runtime/backend/_mthreads/ops/foreach.py) 提供八个批量更新或梯度处理入口。
+- 模型的 [Matrix90 算子配置](https://github.com/ZYX223/ai4s_graphcast/blob/88a600dc7c3bfa557c46dee170ddfb563dab0877/ai4s/graphcast/configs/flaggems/training/s5000_matrix90.json) 单列六个绑定入口及其 SHA-256。实际接管率以设备记录为准。S5000 推理使用独立版本，在清单中筛选 `s5000-infer`。
 
 ## 优先准备
 
@@ -63,6 +71,6 @@ LayerNorm backward 已合入 [#4916](https://github.com/flagos-ai/FlagGems/pull/
 
 ## 校验与来源
 
-在本目录运行 `python3 verify.py` 检查文件及清单。可加一个包含固定提交的本地 FlagGems Git 仓库路径，逐项对比原始 Git 对象。单分支浅克隆可能缺少这些提交。910C 模型源码的原始出处见[归档说明](https://github.com/ZYX223/FlagGems/blob/02f291c6771aacbfab3965f579083f7916f5eab3/docs/graphcast/README.md)。
+在完整克隆中运行 `python3 verify.py` 检查文件及清单。固定链接从本地 Git 历史读取原始字节。可加一个包含固定提交的本地 FlagGems Git 仓库路径，逐项对比原始 Git 对象。单分支浅克隆可能缺少这些提交。910C 模型源码的原始出处见[归档说明](https://github.com/ZYX223/FlagGems/blob/02f291c6771aacbfab3965f579083f7916f5eab3/docs/graphcast/README.md)。
 
 保留原文件版权与许可。项目改动沿用 [Apache-2.0](LICENSE)。感谢 FlagOS Contributors、YUANXIGUREN 及 GraphCast 各平台贡献者。更多上游出处见[原始清单](https://github.com/ZYX223/FlagGems/blob/96ad1f3eacbb8a0d154a48311941530c9a60e7bd/docs/graphcast/operators.csv)。
