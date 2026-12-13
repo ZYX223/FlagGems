@@ -29,6 +29,7 @@ from ._matrix import (
     _GRAPH_ROWS,
     _tf32_trunc,
     dot_precision,
+    matrix90_inputs,
     route_mm,
     s5000_tf32,
 )
@@ -622,6 +623,7 @@ def mm_sqmma(A, B, M, N, K):
 
 
 def mm(a, b):
+    a, b = matrix90_inputs(a, b)
     routed = route_mm(a, b)
     if routed is not None:
         return routed

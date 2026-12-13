@@ -114,6 +114,22 @@ def test_split_k_tail_and_tall_addmm(matrix):
     assert not addmm._can_use_addmm_fp32_tall(bias, x, w, 1, 1)
 
 
+def test_matrix90_rne(matrix, monkeypatch):
+    _, _, routes, policy = matrix
+    monkeypatch.setattr(routes, "_MATRIX90", True)
+    # Even and odd halfway cases, including negative numbers and a block tail.
+    x = torch.tensor([1, 3, -1, -3, 5, 7], dtype=torch.float32) / 2048
+    x = (x + x.sign()).repeat(173, 1).to("musa")
+    expected = torch.tensor([0, 4, 0, -4, 4, 8], dtype=torch.float32) / 2048
+    expected = (expected + x[0].cpu().sign()).repeat(173, 1).to("musa")
+    a, b = routes.matrix90_inputs(x, x.T)
+    assert b.stride() == x.T.stride()
+    assert torch.equal(a, expected) and torch.equal(b, expected.T)
+    policy.allow_tf32 = False
+    a, b = routes.matrix90_inputs(x, x)
+    assert a is x and b is x
+
+
 @pytest.mark.parametrize("rows,width", [(8194, 512), (6048, 83)])
 def test_descriptor_training(matrix, monkeypatch, rows, width):
     _, _, routes, _ = matrix
@@ -126,9 +142,17 @@ def test_descriptor_training(matrix, monkeypatch, rows, width):
     x = torch.randn(rows, 512, device="musa", requires_grad=True)
     w = torch.randn(width, 512, device="musa", requires_grad=True)
     bias = torch.randn(width, device="musa")
-    ref = torch.addmm(bias, x, w.T)
+
+    def rne(t):
+        # Independent reference for inputs drawn near unit scale.
+        mantissa, exponent = torch.frexp(t.detach().cpu())
+        return torch.ldexp(torch.round(mantissa * 2048) / 2048, exponent).to(t.device)
+
+    rx, rw = rne(x), rne(w)
+    ref = torch.addmm(bias, rx, rw.T)
     grad = torch.randn_like(ref)
-    ref_dx, ref_dw = torch.autograd.grad(ref, (x, w), grad)
+    rg = rne(grad)
+    ref_dx, ref_dw = rg @ rw, rg.T @ rx
     with flag_gems.use_gems(include=["mm", "addmm"]):
         out = torch.addmm(bias, x, w.T)
         dx, dw = torch.autograd.grad(out, (x, w), grad)

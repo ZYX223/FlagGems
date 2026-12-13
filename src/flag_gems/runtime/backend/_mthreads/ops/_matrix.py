@@ -144,6 +144,48 @@ def s5000_tf32(a, b, *others):
     return target.backend == "musa" and target.arch == "ph1" and target.warp_size == 32
 
 
+@triton.jit
+def _rne_block(X, Y, start, length, BLOCK: tl.constexpr):
+    i = start + tl.arange(0, BLOCK)
+    x = tl.load(X + i, i < length, other=0.0)
+    bits = x.to(tl.uint32, bitcast=True)
+    # Halfway values round up only when the last retained bit is odd.
+    rounded = (bits + 0xFFF + ((bits >> 13) & 1)) & 0xFFFFE000
+    value = rounded.to(tl.float32, bitcast=True)
+    special = (bits & 0x7F800000) == 0x7F800000
+    tl.store(Y + i, tl.where(special, x, value), i < length)
+
+
+@triton.jit
+def _rne_pair_kernel(A, B, RA, RB, na, nb, blocks_a, BLOCK: tl.constexpr):
+    pid = tl.program_id(0)
+    if pid < blocks_a:
+        _rne_block(A, RA, pid * BLOCK, na, BLOCK)
+    else:
+        _rne_block(B, RB, (pid - blocks_a) * BLOCK, nb, BLOCK)
+
+
+def matrix90_inputs(a, b):
+    """Round both multiplicands before either SQMMA or native TF32 truncation."""
+    if not (_ENABLED and _MATRIX90 and s5000_tf32(a, b)):
+        return a, b
+    if not a.numel() or not b.numel():
+        return a, b
+
+    # Keep dense transposes in storage order for Matrix90 layout dispatch.
+    if not (a.is_contiguous() or a.T.is_contiguous()):
+        a = a.contiguous()
+    if not (b.is_contiguous() or b.T.is_contiguous()):
+        b = b.contiguous()
+    ra, rb = torch.empty_like(a), torch.empty_like(b)
+    block = 1024
+    blocks_a = triton.cdiv(a.numel(), block)
+    grid = (blocks_a + triton.cdiv(b.numel(), block),)
+    with torch_device_fn.device(a.device):
+        _rne_pair_kernel[grid](a, b, ra, rb, a.numel(), b.numel(), blocks_a, block)
+    return ra, rb
+
+
 def dot_precision(a, b):
     return "tf32" if s5000_tf32(a, b) else "ieee"
 
