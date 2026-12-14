@@ -22,6 +22,10 @@ from flag_gems.ops.silu import silu_backward_kernel, silu_forward
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import libentry, pointwise_dynamic
 
+from . import _matrix
+
+_FUSE_SILU = _matrix._ENABLED and _matrix._MATRIX90
+
 logger = logging.getLogger(__name__)
 
 
@@ -41,11 +45,13 @@ def silu_backward_musa_fast(x, dy):
 
 @libentry()
 @triton.jit
-def _silu_contiguous_kernel(x, out, n, BLOCK: tl.constexpr):
+def _silu_contiguous_kernel(x, out, rounded, n, BLOCK: tl.constexpr):
     offsets = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     values = tl.load(x + offsets, mask=offsets < n, other=0.0)
     result = tl.fdiv(values, 1.0 + tl.exp(-values))
     tl.store(out + offsets, result, mask=offsets < n)
+    if rounded is not None:
+        tl.store(rounded + offsets, _matrix.round_tf32_rne(result), mask=offsets < n)
 
 
 def silu(self):
@@ -58,11 +64,19 @@ def silu(self):
     ):
         output = torch.empty_like(self)
         n = self.numel()
+        rounded = None
+        if (
+            _FUSE_SILU and self.shape in ((1, 131072, 512), (1, 327660, 512))
+            and not torch.is_inference_mode_enabled() and _matrix.s5000_tf32(self, self)
+        ):
+            rounded = torch.empty_like(self)
         if n:
             with torch_device_fn.device(self.device):
                 _silu_contiguous_kernel[(triton.cdiv(n, 1024),)](
-                    self, output, n, BLOCK=1024, num_warps=4
+                    self, output, rounded, n, BLOCK=1024, num_warps=4
                 )
+        if rounded is not None:
+            _matrix.offer_edge(output, rounded)
         return output
     return silu_forward(self)
 

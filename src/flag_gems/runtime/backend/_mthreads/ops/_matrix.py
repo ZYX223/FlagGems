@@ -145,15 +145,18 @@ def s5000_tf32(a, b, *others):
 
 
 @triton.jit
+def round_tf32_rne(value):
+    bits = value.to(tl.uint32, bitcast=True)
+    special = (bits & 0x7F800000) == 0x7F800000
+    rounded = (bits + 0xFFF + ((bits >> 13) & 1)) & 0xFFFFE000
+    return tl.where(special, value, rounded.to(tl.float32, bitcast=True))
+
+
+@triton.jit
 def _rne_block(X, Y, start, length, BLOCK: tl.constexpr):
     i = start + tl.arange(0, BLOCK)
     x = tl.load(X + i, i < length, other=0.0)
-    bits = x.to(tl.uint32, bitcast=True)
-    # Halfway values round up only when the last retained bit is odd.
-    rounded = (bits + 0xFFF + ((bits >> 13) & 1)) & 0xFFFFE000
-    value = rounded.to(tl.float32, bitcast=True)
-    special = (bits & 0x7F800000) == 0x7F800000
-    tl.store(Y + i, tl.where(special, x, value), i < length)
+    tl.store(Y + i, round_tf32_rne(x), i < length)
 
 
 @triton.jit
@@ -163,6 +166,87 @@ def _rne_pair_kernel(A, B, RA, RB, na, nb, blocks_a, BLOCK: tl.constexpr):
         _rne_block(A, RA, pid * BLOCK, na, BLOCK)
     else:
         _rne_block(B, RB, (pid - blocks_a) * BLOCK, nb, BLOCK)
+
+
+# Single-use handoff. The raw FP32 activation belongs to autograd.
+_EDGE = threading.local()
+EDGE_COUNTS = {"offers": 0, "hits": 0}
+
+
+def _expired(ref):
+    if getattr(_EDGE, "pending", None) and _EDGE.pending[0] is ref:
+        _EDGE.pending = None
+
+
+def offer_edge(raw, rounded):
+    stream = torch.musa.current_stream(raw.device)
+    _EDGE.pending = (weakref.ref(raw, _expired), raw._version, stream, rounded)
+    EDGE_COUNTS["offers"] += 1
+
+
+def edge_inputs(a, b):
+    pair = getattr(_EDGE, "pending", None)
+    if pair is not None:
+        _EDGE.pending = None
+        ref, version, stream, rounded = pair
+        raw = ref()
+        if (
+            raw is not None
+            and a.shape == rounded.shape[1:]
+            and b.shape == (a.shape[1], 512)
+            and a.is_contiguous() and b.T.is_contiguous()
+            and raw.device == a.device and raw.data_ptr() == a.data_ptr()
+            and raw._version == version and a._version == version
+            and torch.musa.current_stream(a.device) == stream
+            and s5000_tf32(a, b)
+        ):
+            EDGE_COUNTS["hits"] += 1
+            return rounded.view_as(a), round_one(b)
+    return matrix90_inputs(a, b)
+
+
+def round_one(x):
+    out = torch.empty_like(x)
+    tiles = triton.cdiv(x.numel(), 1024)
+    with torch_device_fn.device(x.device):
+        _rne_pair_kernel[(tiles,)](x, x, out, out, x.numel(), 0, tiles, 1024)
+    return out
+
+
+_REUSE_DY = _ENABLED and _MATRIX90
+_DY_KEY = "mthreads_matrix90_rne_dy"
+DY_HITS = 0
+
+
+def backward_inputs(a, b):
+    # The two products of one linear backward consume dY and its transpose.
+    global DY_HITS
+    if not (_REUSE_DY and 512 in a.shape and max(a.shape) in (131072, 327660)
+            and b.shape[1] in (512, 1536) and b.is_contiguous()
+            and (a.is_contiguous() or a.T.is_contiguous())):
+        return matrix90_inputs(a, b)
+    node = torch._C._current_autograd_node()
+    if node is None or node.name() != "AddmmBackward0" or not s5000_tf32(a, b):
+        return matrix90_inputs(a, b)
+    key = (torch._C._current_graph_task_id(), a.device, torch.musa.current_stream(a.device),
+           a.data_ptr(), a._version, b.shape[1])
+    meta = node.metadata
+    previous = meta.pop(_DY_KEY, None)
+    if previous is None:
+        ra, rb = matrix90_inputs(a, b)
+        meta[_DY_KEY] = (key, ra)
+        # autograd.grad can request a single output, in which case discard the spare.
+        node.register_hook(lambda *args: _clear_dy(meta))
+        return ra, rb
+    old_key, rounded = previous
+    if old_key == key and rounded.T.shape == a.shape and rounded.T.stride() == a.stride():
+        DY_HITS += 1
+        return rounded.T, round_one(b)
+    return matrix90_inputs(a, b)
+
+
+def _clear_dy(meta):
+    meta.pop(_DY_KEY, None)
 
 
 def matrix90_inputs(a, b):

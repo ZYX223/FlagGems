@@ -22,12 +22,17 @@ import triton.language as tl
 from flag_gems.ops.cat import _cat_build_working_list, cat as generic_cat
 from flag_gems.runtime import torch_device_fn
 
+from ._matrix import _ENABLED, _MATRIX90, offer_edge, round_tf32_rne, s5000_tf32
+
+_FUSE_EDGE = _ENABLED and _MATRIX90
+
 logger = logging.getLogger(__name__)
 
 
 @triton.jit
 def _cat_direct_rows_kernel(
     out,
+    rounded,
     inputs,
     row_counts,
     row_strides,
@@ -61,6 +66,8 @@ def _cat_direct_rows_kernel(
             )
             data = tl.load(inputs[i] + source, mask=mask, other=0)
             tl.store(out + target, data, mask=mask)
+            if rounded is not None:
+                tl.store(rounded + target, round_tf32_rne(data), mask=mask)
 
 
 def _can_use_cat_direct_rows(tensors, dim):
@@ -98,9 +105,18 @@ def _cat_direct_rows(tensors, dim, out):
         )
         row_offsets.append(row_offsets[-1] + (rows if dim == 1 else 0))
         column_offsets.append(column_offsets[-1] + (width if dim == 2 else 0))
+    rounded = None
+    if (
+        _FUSE_EDGE and dim == 2 and widths == (512, 512, 512)
+        and row_counts[0] in (131072, 327660)
+        and not torch.is_inference_mode_enabled()
+        and s5000_tf32(*tensors)
+    ):
+        rounded = torch.empty_like(out)
     with torch_device_fn.device(out.device):
         _cat_direct_rows_kernel[(block_starts[-1],)](
             out,
+            rounded,
             tuple(tensors),
             row_counts,
             row_strides,
@@ -112,6 +128,8 @@ def _cat_direct_rows(tensors, dim, out):
             TILE_FEATURES=tile_features,
             TILE_ROWS=tile_rows,
         )
+    if rounded is not None:
+        offer_edge(out, rounded)
     return out
 
 

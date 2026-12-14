@@ -28,7 +28,7 @@ from ._matrix import (
     _GRAPH_ROWS,
     _tf32_trunc,
     dot_precision,
-    matrix90_inputs,
+    edge_inputs,
     route_addmm,
     s5000_tf32,
     unit_scalars,
@@ -544,7 +544,7 @@ def _addmm_fp32_tall(bias, mat1, mat2):
 
 
 def addmm(bias, mat1, mat2, *, beta=1, alpha=1):
-    mat1, mat2 = matrix90_inputs(mat1, mat2)
+    mat1, mat2 = edge_inputs(mat1, mat2)
     routed = route_addmm(bias, mat1, mat2, beta, alpha)
     if routed is not None:
         return routed
