@@ -282,6 +282,22 @@ def index_add(inp, dim, index, src, alpha=1):
     return out
 
 
+
+import triton
+import triton.language as tl
+from flag_gems.utils import libentry
+
+
+@libentry()
+@triton.jit
+def _index_add_rows_512(dst, index, src):
+    row = tl.program_id(0)
+    columns = tl.arange(0, 512)
+    target = tl.load(index + row).to(tl.int64)
+    values = tl.load(src + row * 512 + columns)
+    tl.atomic_add(dst + target * 512 + columns, values, sem="relaxed")
+
+
 def index_add_(inp, dim, index, src, alpha=1):
     logger.debug("GEMS INDEX ADD_")
     assert ((0 <= index) * (index < inp.size(dim))).equal(
@@ -309,6 +325,19 @@ def index_add_(inp, dim, index, src, alpha=1):
         out = inp
 
     dim %= inp.ndim
+    if (
+        dim == 1 and inp.ndim == 3 and inp.shape[0] == src.shape[0] == 1
+        and inp.shape[2] == src.shape[2] == 512 and alpha == 1
+        and inp.dtype == src.dtype == torch.float32
+        and index.ndim == 1 and index.dtype in (torch.int32, torch.int64)
+        and inp.device == src.device == index.device and inp.device.type == "cuda"
+        and inp.is_contiguous() and src.is_contiguous() and index.is_contiguous()
+        and 0 < src.numel() < 2**31 and inp.numel() < 2**31
+    ):
+        with torch.cuda.device(inp.device):
+            _index_add_rows_512[(index.numel(),)](inp, index, src, num_warps=4)
+        return inp
+
     inp_stride_dim = inp.stride(dim)
     src_shape_dim = src.size(dim)
     inp_shape_dim = inp.size(dim)

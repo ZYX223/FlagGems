@@ -37,11 +37,25 @@ def _round_matrix_rne_kernel(src, dst, ROWS, COLS, S0, S1, BLOCK: tl.constexpr):
     tl.store(dst + offsets, round_tf32_rne(value), mask=mask)
 
 
+
+@libentry()
+@triton.jit
+def _round_flat_rne_kernel(src, dst, count, BLOCK: tl.constexpr):
+    offsets = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    mask = offsets < count
+    x = tl.load(src + offsets, mask=mask, other=0.0)
+    tl.store(dst + offsets, round_tf32_rne(x), mask=mask)
+
+
 def _round_matrix_rne(x):
     if x.numel() == 0:
         return x
     y = torch.empty(x.shape, device=x.device, dtype=x.dtype)
     with torch_device_fn.device(x.device):
+        if x.is_contiguous() and x.numel() < 2**31:
+            _round_flat_rne_kernel[(triton.cdiv(x.numel(), 1024),)](
+                x, y, x.numel(), BLOCK=1024, num_warps=4)
+            return y
         _round_matrix_rne_kernel[(triton.cdiv(x.numel(), 512),)](
             x, y, *x.shape, *x.stride(), BLOCK=512, num_warps=4)
     return y

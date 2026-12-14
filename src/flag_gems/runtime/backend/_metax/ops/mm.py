@@ -1546,6 +1546,14 @@ def _splitk_stage2_mm(a, b):
 
 
 def mm(a, b):
+    if (
+        _splitk_stage2_eligible(a, b) and a.shape[0] == 512
+        and b.shape[1] in (512, 1536) and a.shape[1] in (131072, 327660)
+        and a.t().is_contiguous() and b.is_contiguous()
+    ):
+        # Only the functional mm overload is replaced in the c03e recipe.
+        out = torch.empty((a.shape[0], b.shape[1]), device=a.device, dtype=a.dtype)
+        return torch.ops.aten.mm.out(a, b, out=out)
     if _splitk_stage2_eligible(a, b):
         return _splitk_stage2_mm(a, b)
     return _splitk_stage2_original_mm(a, b)
