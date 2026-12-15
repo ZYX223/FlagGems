@@ -24,6 +24,7 @@ from .diagonal_scatter import diagonal_scatter
 from .embedding_dense_backward import embedding_dense_backward
 from .gcd_ import gcd, gcd_
 from .index_copy_ import index_copy, index_copy_
+from .layernorm import layer_norm, native_layer_norm
 from .lcm import lcm, lcm_
 from .linalg_cholesky import linalg_cholesky
 from .linalg_matrix_power import linalg_matrix_power, linalg_matrix_power_out
@@ -72,6 +73,7 @@ __all__ = [
     "gcd_",
     "index_copy",
     "index_copy_",
+    "layer_norm",
     "lcm",
     "lcm_",
     "linalg_cholesky",
@@ -85,6 +87,7 @@ __all__ = [
     "log_sigmoid_backward",
     "log_sigmoid_backward_out",
     "make_3d_for_bn",
+    "native_layer_norm",
     "nll_loss_backward",
     "nonzero_numpy",
     "reflection_pad3d_backward",
