@@ -418,6 +418,11 @@ def get_ops(vendor_name=None):
     return get_customized_ops(vendor_name)
 
 
+def get_extra_op_config():
+    """ATen schemas provided only by the active backend."""
+    return getattr(_state.ops_module, "EXTRA_OP_CONFIG", ())
+
+
 def get_unused_ops(vendor_name=None):
     global vendor_module  # noqa: F824
     get_vendor_module(vendor_name)
