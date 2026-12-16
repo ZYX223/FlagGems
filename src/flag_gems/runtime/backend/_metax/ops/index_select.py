@@ -19,6 +19,7 @@ import triton
 import triton.language as tl
 
 import flag_gems.runtime as runtime
+from flag_gems.ops.index_select import _index_select_feature_rows
 from flag_gems.utils import dim_compress, libentry
 from flag_gems.utils import triton_lang_extension as ext
 
@@ -74,11 +75,23 @@ def index_select(inp, dim, index):
     logger.debug("GEMS_METAX INDEX_SELECT")
     assert dim >= -inp.ndim and dim < inp.ndim, "Invalid dim"
     assert index.ndim <= 1, "Index should have dimension 1 or 0"
-    assert ((i >= 0 and i < inp.size(dim)) for i in index), "Index out of range"
 
     if index.ndim == 0:
         index = index.unsqueeze(0)
     dim = dim % inp.ndim
+    # Gather a unit-stride feature suffix directly, preserving other paths.
+    if (
+        inp.ndim >= 3
+        and dim == inp.ndim - 2
+        and inp.shape[-1] > 0
+        and inp.stride(-1) == 1
+        and not inp.is_neg()
+        and not inp.is_conj()
+        and inp.dtype in (torch.float32, torch.float16, torch.bfloat16)
+        and index.dtype in (torch.int32, torch.int64)
+        and index.device == inp.device
+    ):
+        return _index_select_feature_rows(inp, dim, index)
     index_len = index.numel()
     inp_shape = list(inp.shape)
     N = inp_shape[dim]

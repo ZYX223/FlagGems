@@ -124,6 +124,24 @@ def test_addmm_beta_zero_ignores_bias(dtype):
 
 
 @pytest.mark.addmm
+@pytest.mark.skipif(flag_gems.vendor_name != "metax", reason="MetaX TF32 kernels")
+@pytest.mark.parametrize("inline", [False, True])
+def test_addmm_metax_rounding(monkeypatch, inline):
+    backend = importlib.import_module(flag_gems.addmm.__module__)
+    monkeypatch.setattr(backend, "float32_dot_precision", lambda *_: "tf32")
+    monkeypatch.setattr(backend, "_inline_tf32", lambda *_: True)
+    # The low bits just below and above a TF32 midpoint must round differently.
+    a = torch.tensor(
+        [1.0004, 1.0006], device=flag_gems.device, dtype=torch.float32
+    ).repeat(64, 64)
+    b = torch.eye(128, device=flag_gems.device, dtype=a.dtype).t()
+    bias = torch.zeros(128, device=flag_gems.device, dtype=a.dtype)
+    fn = backend._addmm_inline if inline else backend.addmm
+    result = fn(bias, a, b)
+    torch.testing.assert_close(result, a.half().float(), atol=0, rtol=0)
+
+
+@pytest.mark.addmm
 @pytest.mark.skipif(flag_gems.vendor_name != "thead", reason="T-Head TF32 pipeline")
 @pytest.mark.parametrize("m, use_stage2", [(1920, False), (2048, True)])
 def test_addmm_tf32_pipeline(monkeypatch, m, use_stage2):

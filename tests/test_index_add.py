@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import importlib
 import random
 import time
 
@@ -154,3 +155,18 @@ def test_index_add_invalid_index(inplace):
             torch.index_add(inp, dim, index, src)
 
     utils.gems_assert_equal(inp, ref_inp)
+
+
+@pytest.mark.index_add_
+@pytest.mark.skipif(flag_gems.vendor_name != "metax", reason="MetaX row kernels")
+@pytest.mark.parametrize("suffix", [False, True])
+def test_index_add_metax_repeated_rows(suffix):
+    backend = importlib.import_module(flag_gems.index_add_.__module__)
+    fn = backend._index_add_contiguous_ if suffix else backend.index_add_
+    inp = torch.zeros((1, 4, 512), device=flag_gems.device, dtype=torch.float32)
+    src = torch.ones((1, 3, 512), device=inp.device, dtype=inp.dtype)
+    index = torch.tensor([2, 2, 1], device=inp.device)
+    expected = inp.index_add(1, index, src)
+    result = fn(inp, 1, index, src)
+    assert result is inp
+    torch.testing.assert_close(inp, expected, atol=0, rtol=0)
