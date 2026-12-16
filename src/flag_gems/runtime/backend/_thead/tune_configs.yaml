@@ -508,6 +508,20 @@ naive_reduction:
       - 8
     block_n:
       - 1024
+layer_norm_rows:
+  - gen: true
+    param_map:
+      META:
+        TILE_M: rows
+      num_warps: warps
+    rows:
+      - 1
+      - 2
+    warps:
+      - 1
+      - 2
+      - 4
+      - 8
 layer_norm_persistent:
   - gen: true
     param_map:
@@ -552,7 +566,7 @@ layer_norm_backward:
     param_map:
       META:
         BLOCK_ROW_SIZE: block_r
-        BLOCK_COL_SIZE: 2048
+        BLOCK_COL_SIZE: block_c
       num_warps: warps
     warps:
       - 4
@@ -563,6 +577,15 @@ layer_norm_backward:
       - 2
       - 4
       - 8
+    block_c:
+      - 16
+      - 32
+      - 64
+      - 128
+      - 256
+      - 512
+      - 1024
+      - 2048
 weight_bias_backward:
   - gen: true
     param_map:

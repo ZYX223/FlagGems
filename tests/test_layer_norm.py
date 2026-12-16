@@ -66,16 +66,21 @@ def test_native_layer_norm(shape, normalized_shape, dtype, affine, caplog):
         eps,
     )
 
-    with caplog.at_level("DEBUG", logger="flag_gems.ops.native_layer_norm"):
+    is_thead = flag_gems.vendor_name == "thead"
+    with caplog.at_level("DEBUG", logger=flag_gems.native_layer_norm.__module__):
         with flag_gems.use_gems():
             result = torch.ops.aten.native_layer_norm.default(
                 inp, normalized_shape, weight, bias, eps
             )
 
-    assert "GEMS NATIVE_LAYER_NORM" in caplog.text
+    prefix = "GEMS_THEAD" if is_thead else "GEMS"
+    assert f"{prefix} NATIVE_LAYER_NORM" in caplog.text
     assert len(result) == len(ref_result) == 3
-    for actual, expected in zip(result, ref_result):
-        utils.gems_assert_close(actual, expected, dtype)
+    for i, (actual, expected) in enumerate(zip(result, ref_result)):
+        stats = is_thead and i > 0
+        if stats:
+            assert actual.dtype == torch.float32
+        utils.gems_assert_close(actual, expected, torch.float32 if stats else dtype)
 
 
 @pytest.mark.layer_norm
@@ -149,8 +154,9 @@ def test_native_layer_norm_statistics(shape, dtype):
 
     reduce_dim = math.prod(normalized_shape)
     utils.gems_assert_close(res_out, ref_out, dtype)
-    utils.gems_assert_close(res_mean, ref_mean, dtype, reduce_dim=reduce_dim)
-    utils.gems_assert_close(res_rstd, ref_rstd, dtype, reduce_dim=reduce_dim)
+    stats_dtype = torch.float32 if flag_gems.vendor_name == "thead" else dtype
+    utils.gems_assert_close(res_mean, ref_mean, stats_dtype, reduce_dim=reduce_dim)
+    utils.gems_assert_close(res_rstd, ref_rstd, stats_dtype, reduce_dim=reduce_dim)
 
 
 @pytest.mark.layer_norm_backward
