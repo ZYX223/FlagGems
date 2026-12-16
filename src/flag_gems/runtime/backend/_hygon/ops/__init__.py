@@ -54,6 +54,16 @@ from .fill import (
     fill_tensor_,
     fill_tensor_out,
 )
+from .foreach import FOREACH_CONFIG as EXTRA_OP_CONFIG
+from .foreach import (  # noqa: F401
+    foreach_add_scalar_,
+    foreach_addcdiv_scalarlist_,
+    foreach_addcmul_scalar_,
+    foreach_div_scalarlist_,
+    foreach_lerp_scalar_,
+    foreach_mul_scalar_,
+    foreach_sqrt,
+)
 from .gelu import gelu, gelu_, gelu_backward
 from .hadamard_transform import hadamard_transform
 from .index_add import index_add, index_add_
@@ -242,3 +252,5 @@ __all__ = [
     "weight_norm_interface",
     "weight_norm_interface_backward",
 ]
+
+__all__.extend(fn.__name__ for _, fn in EXTRA_OP_CONFIG)
