@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import importlib
+
 import pytest
 import torch
 from packaging import version
@@ -119,6 +121,34 @@ def test_addmm_beta_zero_ignores_bias(dtype):
 
     assert torch.isfinite(result).all()
     utils.gems_assert_close(result, ref_out, dtype, reduce_dim=K)
+
+
+@pytest.mark.addmm
+@pytest.mark.skipif(flag_gems.vendor_name != "thead", reason="T-Head TF32 pipeline")
+@pytest.mark.parametrize("m, use_stage2", [(1920, False), (2048, True)])
+def test_addmm_tf32_pipeline(monkeypatch, m, use_stage2):
+    backend = importlib.import_module(flag_gems.addmm.__module__)
+    common = importlib.import_module("flag_gems.ops.addmm")
+    monkeypatch.setattr(common, "float32_dot_precision", lambda *_: "tf32")
+
+    # FP16 values are exactly representable in TF32 even with an IEEE reference.
+    a = torch.randn((m, 128), device=flag_gems.device, dtype=torch.float16).float()
+    b = (
+        torch.randn((512, 128), device=flag_gems.device, dtype=torch.float16)
+        .float()
+        .t()
+    )
+    bias = torch.randn(512, device=flag_gems.device, dtype=torch.float32)
+    expected = torch.addmm(bias, a, b)
+    kernel = backend._select_kernel(a, b, expected, "tf32")
+    assert (kernel is backend._pipeline_stage2_kernel) == use_stage2
+    assert backend._select_kernel(a, b, expected, "ieee") is backend.addmm_kernel
+    assert (
+        backend._select_kernel(a, b.contiguous(), expected, "tf32")
+        is backend.addmm_kernel
+    )
+    result = flag_gems.addmm(bias, a, b)
+    utils.gems_assert_close(result, expected, torch.float32, reduce_dim=128)
 
 
 @pytest.mark.addmm

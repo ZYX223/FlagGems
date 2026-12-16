@@ -135,46 +135,15 @@ def addmm_kernel(
     tl.store(c_ptrs, result.to(c_ptr.dtype.element_ty), mask=mask)
 
 
-# Reuse the same kernel with a two-stage pipeline on large T-Head TF32 grids.
-_pipeline_stage2_kernel = libentry()(
-    libtuner(
-        configs=[
-            triton.Config(
-                {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 32},
-                num_warps=4,
-                num_stages=2,
-            )
-        ],
-        key=["M", "N", "K", "stride_am", "stride_bk"],
-        strategy=["align32", "align32", "align32", "align32", "align32"],
-        warmup=5,
-        rep=10,
-    )(addmm_kernel.jit_function)
-)
+def _empty_output(mat1, mat2, dtype):
+    return torch.empty((mat1.shape[0], mat2.shape[1]), device=mat1.device, dtype=dtype)
 
 
-def _pipeline_stage2_eligible(a, b, out, precision):
-    # Keep narrow/underfilled output grids on the original tuner.
-    return (
-        runtime.device.vendor_name == "thead"
-        and a.dtype == b.dtype == out.dtype == torch.float32
-        and precision == "tf32"
-        and a.shape[0] > 0
-        and a.shape[1] > 0
-        and a.shape[1] % 32 == 0
-        and b.shape[1] >= 128
-        and b.shape[1] % 128 == 0
-        and ((a.shape[0] + 127) // 128) * ((b.shape[1] + 127) // 128) >= 64
-        and a.stride(1) == 1
-        and b.stride(0) == 1
-    )
-
-
-def _addmm_impl(bias, mat1, mat2, out, beta, alpha):
+def _addmm_impl(bias, mat1, mat2, out, beta, alpha, *, select_kernel=None):
     assert mat1.shape[1] == mat2.shape[0], "Incompatible dimensions"
-    assert broadcastable_to(bias.shape, (mat1.shape[0], mat2.shape[1])), (
-        "Incompatible input shape"
-    )
+    assert broadcastable_to(
+        bias.shape, (mat1.shape[0], mat2.shape[1])
+    ), "Incompatible input shape"
     M, K = mat1.shape
     _, N = mat2.shape
 
@@ -184,7 +153,7 @@ def _addmm_impl(bias, mat1, mat2, out, beta, alpha):
     if mat2.stride(0) > 1 and mat2.stride(1) > 1:
         mat2 = mat2.contiguous()
     if out is None:
-        out = torch.empty((M, N), device=mat1.device, dtype=mat1.dtype)
+        out = _empty_output(mat1, mat2, mat1.dtype)
     else:
         assert out.shape == (M, N), "Incompatible output shape"
 
@@ -207,9 +176,9 @@ def _addmm_impl(bias, mat1, mat2, out, beta, alpha):
     )
     precision = float32_dot_precision(mat1.dtype, mat2.dtype, mat1.device.type)
     kernel = (
-        _pipeline_stage2_kernel
-        if _pipeline_stage2_eligible(mat1, mat2, out, precision)
-        else addmm_kernel
+        addmm_kernel
+        if select_kernel is None
+        else select_kernel(mat1, mat2, out, precision)
     )
     with torch_device_fn.device(mat1.device):
         kernel[grid](
@@ -267,18 +236,9 @@ def addmm_out(bias, mat1, mat2, *, beta=1, alpha=1, out=None):
     return _addmm_impl(bias, mat1, mat2, out, beta, alpha)
 
 
-def addmm_dtype(bias, mat1, mat2, out_dtype, *, beta=1, alpha=1):
-    logger.debug("GEMS ADDMM_DTYPE")
-    out = torch.empty(
-        (mat1.shape[0], mat2.shape[1]),
-        device=mat1.device,
-        dtype=out_dtype,
-    )
-    return addmm_dtype_out(bias, mat1, mat2, out_dtype, beta=beta, alpha=alpha, out=out)
-
-
-def addmm_dtype_out(bias, mat1, mat2, out_dtype, *, beta=1, alpha=1, out):
-    logger.debug("GEMS ADDMM_DTYPE_OUT")
+def _addmm_dtype_impl(
+    bias, mat1, mat2, out_dtype, beta, alpha, *, out, select_kernel=None
+):
     if mat1.dtype != mat2.dtype:
         raise RuntimeError(
             f"mat1 and mat2 must have the same dtype, but got {mat1.dtype} and {mat2.dtype}"
@@ -301,4 +261,17 @@ def addmm_dtype_out(bias, mat1, mat2, out_dtype, *, beta=1, alpha=1, out):
 
     # beta=0 must not read bias; otherwise cast it directly to the output dtype.
     bias_c = bias if beta == 0 else bias.to(out_dtype)
-    return addmm_out(bias_c, mat1, mat2, beta=beta, alpha=alpha, out=out)
+    return _addmm_impl(
+        bias_c, mat1, mat2, out, beta, alpha, select_kernel=select_kernel
+    )
+
+
+def addmm_dtype(bias, mat1, mat2, out_dtype, *, beta=1, alpha=1):
+    logger.debug("GEMS ADDMM_DTYPE")
+    out = _empty_output(mat1, mat2, out_dtype)
+    return _addmm_dtype_impl(bias, mat1, mat2, out_dtype, beta, alpha, out=out)
+
+
+def addmm_dtype_out(bias, mat1, mat2, out_dtype, *, beta=1, alpha=1, out):
+    logger.debug("GEMS ADDMM_DTYPE_OUT")
+    return _addmm_dtype_impl(bias, mat1, mat2, out_dtype, beta, alpha, out=out)
