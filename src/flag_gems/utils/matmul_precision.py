@@ -1,3 +1,17 @@
+# Copyright 2026 FlagOS Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Explicit fast-FP32 policy shared only by MM and AddMM.
 
 Storage, output and accumulation remain FP32. Backend compiler support is
@@ -18,7 +32,7 @@ def float32_dot_precision(dtype_a, dtype_b, device_type):
         fast_mode = "hf32"
     elif device_type == "musa":
         musa = getattr(torch.backends, "musa", None)
-        # Match the frozen trainer: older torch_musa exposes only mudnn,
+        # Older torch_musa exposes only mudnn,
         # while versions with a musa namespace require its matmul switch.
         backend = (
             getattr(musa, "matmul", None)
@@ -35,7 +49,6 @@ def float32_dot_precision(dtype_a, dtype_b, device_type):
         raise RuntimeError(f"No FP32 matrix precision policy for {device_type!r}")
     if backend is None:
         raise RuntimeError(f"Missing FP32 matrix precision backend for {device_type!r}")
-    # Follow exactly the API selected by the frozen GraphCast trainer.
     # HIP and MUSA use legacy flags even when newer-looking names exist.
     # CUDA uses the new API only when both matmul and cuDNN-conv support it.
     if device_type == "cuda" and not getattr(torch.version, "hip", None):
