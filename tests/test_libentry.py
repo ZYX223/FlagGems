@@ -730,6 +730,7 @@ class ResolvedDescriptor:
 def descriptor_module(monkeypatch):
     module = SimpleNamespace(TensorDescriptor=ResolvedDescriptor)
     monkeypatch.setitem(sys.modules, "triton.tools.tensor_descriptor", module)
+    monkeypatch.setattr(libentry_mod, "_TENSOR_DESCRIPTOR_TYPE", None)
     return module
 
 
@@ -748,8 +749,10 @@ def test_descriptor_cache_key_uses_resolved_type(descriptor_module):
 
 def test_descriptor_cache_key_without_descriptor_module(monkeypatch):
     monkeypatch.setitem(sys.modules, "triton.tools.tensor_descriptor", None)
+    monkeypatch.setattr(libentry_mod, "_TENSOR_DESCRIPTOR_TYPE", None)
     value = object()
     assert libentry_mod._descriptor_cache_key(value) is value
+    assert libentry_mod._TENSOR_DESCRIPTOR_TYPE is False
 
 
 @pytest.mark.parametrize("has_error_class", [False, True])

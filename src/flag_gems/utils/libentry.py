@@ -160,13 +160,22 @@ def _infer_tensor_dtypes(values: Iterable[Any]) -> Tuple[Any, ...]:
     return tuple(dtypes)
 
 
+_TENSOR_DESCRIPTOR_TYPE = None  # None = unresolved; False = unavailable; else the class
+
+
 def _descriptor_cache_key(arg):
-    """Normalize descriptors for both positional and keyword dispatch keys."""
-    try:
-        from triton.tools.tensor_descriptor import TensorDescriptor
-    except ImportError:
-        return arg
-    if not isinstance(arg, TensorDescriptor):
+    """Resolve the descriptor type once, including on older Triton without it."""
+    global _TENSOR_DESCRIPTOR_TYPE
+    descriptor_type = _TENSOR_DESCRIPTOR_TYPE
+    if descriptor_type is None:
+        try:
+            from triton.tools.tensor_descriptor import TensorDescriptor
+        except ImportError:
+            descriptor_type = False
+        else:
+            descriptor_type = TensorDescriptor
+        _TENSOR_DESCRIPTOR_TYPE = descriptor_type
+    if descriptor_type is False or not isinstance(arg, descriptor_type):
         return arg
     return (
         "TensorDescriptor",
