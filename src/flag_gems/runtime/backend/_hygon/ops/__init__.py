@@ -12,6 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from flag_gems.ops._foreach_binary import (
+    _foreach_add__Scalar,
+    _foreach_addcdiv__ScalarList,
+    _foreach_addcmul__Scalar,
+    _foreach_div__ScalarList,
+    _foreach_lerp__Scalar,
+    _foreach_mul__Scalar,
+)
+from flag_gems.ops._foreach_unary import _foreach_sqrt
+
 # Hygon internal implementation for attention
 from ._scaled_dot_product_flash_attention import _scaled_dot_product_flash_attention
 from .adaptive_max_pool3d_backward import adaptive_max_pool3d_backward
@@ -127,6 +137,16 @@ from .weight_norm import (
     weight_norm_except_dim_backward,
     weight_norm_interface,
     weight_norm_interface_backward,
+)
+
+EXTRA_OP_CONFIG = (
+    ("_foreach_add_.Scalar", _foreach_add__Scalar),
+    ("_foreach_addcdiv_.ScalarList", _foreach_addcdiv__ScalarList),
+    ("_foreach_addcmul_.Scalar", _foreach_addcmul__Scalar),
+    ("_foreach_div_.ScalarList", _foreach_div__ScalarList),
+    ("_foreach_lerp_.Scalar", _foreach_lerp__Scalar),
+    ("_foreach_mul_.Scalar", _foreach_mul__Scalar),
+    ("_foreach_sqrt", _foreach_sqrt),
 )
 
 __all__ = [
@@ -247,3 +267,5 @@ __all__ = [
     "weight_norm_interface",
     "weight_norm_interface_backward",
 ]
+
+__all__.extend(fn.__name__ for _, fn in EXTRA_OP_CONFIG)

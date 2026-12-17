@@ -5348,6 +5348,89 @@ ops:
   - Math
   stages:
   - alpha: '5.3'
+- id: foreach_add_scalar_
+  description: In-place element-wise addition for each tensor in a list, against a
+    single scalar.
+  for:
+  - _foreach_add_.Scalar
+  labels:
+  - aten
+  - KernelGen
+  kind:
+  - PointWise
+  stages:
+  - alpha: '5.4'
+- id: foreach_addcdiv_scalar_list_
+  description: In-place add the element-wise quotient of two tensors, scaled for each
+    tensor in a list, against one scalar per tensor.
+  for:
+  - _foreach_addcdiv_.ScalarList
+  labels:
+  - aten
+  - KernelGen
+  kind:
+  - PointWise
+  stages:
+  - alpha: '5.4'
+- id: foreach_addcmul_scalar_
+  description: In-place add the element-wise product of two tensors, scaled for each
+    tensor in a list, against a single scalar.
+  for:
+  - _foreach_addcmul_.Scalar
+  labels:
+  - aten
+  - KernelGen
+  kind:
+  - PointWise
+  stages:
+  - alpha: '5.4'
+- id: foreach_div_scalar_list_
+  description: In-place element-wise division for each tensor in a list, against one
+    scalar per tensor.
+  for:
+  - _foreach_div_.ScalarList
+  labels:
+  - aten
+  - KernelGen
+  kind:
+  - PointWise
+  stages:
+  - alpha: '5.4'
+- id: foreach_lerp_scalar_
+  description: In-place linear interpolation for each tensor in a list, against a
+    single scalar.
+  for:
+  - _foreach_lerp_.Scalar
+  labels:
+  - aten
+  - KernelGen
+  kind:
+  - PointWise
+  stages:
+  - alpha: '5.4'
+- id: foreach_mul_scalar_
+  description: In-place element-wise multiplication for each tensor in a list, against
+    a single scalar.
+  for:
+  - _foreach_mul_.Scalar
+  labels:
+  - aten
+  - KernelGen
+  kind:
+  - PointWise
+  stages:
+  - alpha: '5.4'
+- id: foreach_sqrt
+  description: Apply square root to each tensor in a list.
+  for:
+  - _foreach_sqrt
+  labels:
+  - aten
+  - KernelGen
+  kind:
+  - PointWise
+  stages:
+  - alpha: '5.4'
 - id: fp8_fp4_mega_moe
   description: 'Functional Triton fallback for local FP8 x FP4 MegaMoE. It consumes
 
