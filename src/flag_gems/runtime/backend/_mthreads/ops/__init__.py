@@ -22,6 +22,7 @@ from .arange import arange, arange_start
 from .argmin import argmin
 from .batch_norm import batch_norm, batch_norm_backward
 from .bucketize import bucketize
+from .cat import cat
 from .celu import celu
 from .channel_shuffle import channel_shuffle
 from .conv2d import conv2d
@@ -93,6 +94,7 @@ from .repeat_interleave import (
 from .resolve_conj import resolve_conj
 from .round_ import round_
 from .softplus_backward import softplus_backward
+from .silu import silu, silu_backward
 from .sort import sort, sort_stable
 from .special_gammainc import special_gammainc
 from .tile import tile
@@ -120,6 +122,7 @@ __all__ = [
     "batch_norm",
     "batch_norm_backward",
     "bucketize",
+    "cat",
     "celu",
     "celu_",
     "channel_shuffle",
@@ -204,6 +207,8 @@ __all__ = [
     "resolve_conj",
     "round_",
     "softplus_backward",
+    "silu",
+    "silu_backward",
     "sort",
     "sort_stable",
     "special_gammainc",

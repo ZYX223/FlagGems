@@ -515,3 +515,101 @@ def test_addmm_hygon_sliced_weight(monkeypatch):
     for op in (flag_gems.addmm, flag_gems.addmm_silu):
         expected = op(bias, a, b.t().contiguous().t())
         torch.testing.assert_close(op(bias, a, b), expected, rtol=0, atol=0)
+
+
+@pytest.mark.addmm
+@pytest.mark.skipif(flag_gems.vendor_name != "mthreads", reason="MUSA descriptors")
+def test_mthreads_addmm_grad_modes():
+    backend = importlib.import_module(flag_gems.addmm.__module__)
+    if not hasattr(backend, "explain_mthreads_addmm_route"):
+        pytest.skip("requires the MUSA descriptor backend")
+    bias = torch.randn(512, device=flag_gems.device)
+    x = torch.randn(16384, 4, device=flag_gems.device)
+    w = torch.randn(512, 4, device=flag_gems.device).t()
+    with torch.no_grad():
+        expected = flag_gems.addmm(bias, x, w)
+    with torch.inference_mode():
+        actual = flag_gems.addmm(bias, x, w)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.addmm
+@pytest.mark.skipif(flag_gems.vendor_name != "mthreads", reason="MUSA descriptors")
+@pytest.mark.parametrize("op", ["cat", "silu"])
+def test_mthreads_rne_side_output(op):
+    package = flag_gems.addmm.__module__.rsplit(".", 1)[0]
+    if not hasattr(
+        importlib.import_module(flag_gems.addmm.__module__),
+        "explain_mthreads_addmm_route",
+    ):
+        pytest.skip("requires the MUSA descriptor backend")
+    common = importlib.import_module(f"{package}.gemm_common")
+    module = importlib.import_module(f"{package}.{op}")
+    x = torch.randn((1, 17, 512), device=flag_gems.device)
+    if op == "cat":
+        args = ([x, x, x], -1)
+        raw, rounded = module._cat_impl(*args, with_rne=True)
+    else:
+        args = (x,)
+        raw, rounded = module._silu_impl(*args, with_rne=True)
+    torch.testing.assert_close(raw, getattr(flag_gems, op)(*args), atol=0, rtol=0)
+    torch.testing.assert_close(rounded, common.round_one(raw), atol=0, rtol=0)
+
+
+@pytest.mark.addmm
+@pytest.mark.skipif(flag_gems.vendor_name != "mthreads", reason="MUSA descriptors")
+@pytest.mark.parametrize("k", [512, 1024])
+@torch.no_grad()
+def test_mthreads_tf32_addmm_strided_rhs(monkeypatch, k):
+    backend = importlib.import_module(flag_gems.addmm.__module__)
+    if not hasattr(backend, "explain_mthreads_addmm_route"):
+        pytest.skip("requires MUSA descriptors")
+    monkeypatch.setattr(torch.backends.mudnn, "allow_tf32", True)
+    monkeypatch.setattr(torch.backends.musa.matmul, "allow_tf32", True)
+    # Strided slices share storage. A half conversion would overflow on the first row.
+    x = torch.ones((4097, k), device=flag_gems.device)
+    x[0] *= 131072
+    weight = torch.ones((512, k * 2), device=x.device)
+    bias = torch.arange(512, device=x.device, dtype=x.dtype)
+    weight[:, k:] *= 2
+    for offset, value in ((0, 1), (k, 2), (0, 3)):
+        if value == 3:
+            weight[:, :k].fill_(3)
+        rhs = weight[:, offset : offset + k].T
+        assert (
+            backend.explain_mthreads_addmm_route(bias, x, rhs, None, x.dtype)
+            == "tf32_sqmma"
+        )
+        actual = flag_gems.addmm(bias, x, rhs)
+        torch.testing.assert_close(
+            actual, x[:, :1] * (value * k) + bias, rtol=0, atol=0
+        )
+
+
+@pytest.mark.addmm
+@pytest.mark.skipif(flag_gems.vendor_name != "mthreads", reason="MUSA descriptors")
+@torch.no_grad()
+def test_mthreads_tf32_fused_projections(monkeypatch):
+    if not hasattr(flag_gems, "addmm_silu_addmm"):
+        pytest.skip("requires MUSA descriptors")
+    monkeypatch.setattr(torch.backends.mudnn, "allow_tf32", True)
+    monkeypatch.setattr(torch.backends.musa.matmul, "allow_tf32", True)
+    m = 4097
+    bias = torch.zeros(512, device=flag_gems.device)
+    x = torch.randint(-2, 3, (m, 4), device=bias.device).float()
+    x[0].fill_(131072)
+    w = torch.ones((512, 4), device=bias.device)
+    rhs = torch.eye(512, device=bias.device)
+    hidden = torch.addmm(bias, x, w.T)
+    expected = flag_gems.silu_addmm(hidden, bias, rhs)
+    assert torch.isfinite(expected).all()
+    actual = flag_gems.addmm_silu_addmm(bias, x, w.T, bias, rhs)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    nodes = torch.randn(11, 512, device=bias.device)
+    i = torch.arange(m, device=bias.device) % 11
+    j = (i + 1).int() % 11
+    actual = flag_gems.gather_gather_add_silu_addmm(
+        hidden, nodes, i, nodes, j, bias, rhs
+    )
+    expected = flag_gems.add_add_silu_addmm(hidden, nodes[i], nodes[j], bias, rhs)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
