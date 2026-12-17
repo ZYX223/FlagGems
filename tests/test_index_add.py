@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import importlib
 import random
 import time
 
@@ -172,3 +173,45 @@ def test_index_add_metax_repeated_rows(batch, width, dim, alpha):
         result = inp.index_add_(dim, index, src, alpha=alpha)
     assert result is inp
     torch.testing.assert_close(inp, expected, atol=0, rtol=0)
+
+
+@pytest.mark.index_add
+@pytest.mark.index_add_
+@pytest.mark.skipif(flag_gems.vendor_name != "hygon", reason="Hygon static indices")
+@pytest.mark.parametrize("offset", [0, 1, 2])
+@torch.no_grad()
+def test_index_add_hygon_sorted_view(offset):
+    backend = importlib.import_module(flag_gems.index_add_.__module__)
+    rows = 22000
+    root = torch.arange(rows, device=flag_gems.device).repeat_interleave(3).clone()
+    index = root[offset : offset + 65536]
+    src = torch.randn((2, index.numel(), 7), device=root.device).round()
+    inp = torch.ones((2, rows, 7), device=root.device)
+    expected = torch.index_add(inp, 1, index, src, alpha=2)
+    with backend.use_trusted_index_add_inference():
+        result = flag_gems.index_add(inp, -2, index, src, alpha=2)
+        assert flag_gems.index_add_(inp, 1, index, src, alpha=2) is inp
+    torch.testing.assert_close(result, expected, rtol=0, atol=0)
+    torch.testing.assert_close(inp, expected, rtol=0, atol=0)
+
+
+@pytest.mark.index_add_
+@pytest.mark.skipif(flag_gems.vendor_name != "hygon", reason="Hygon static indices")
+@torch.no_grad()
+def test_index_add_hygon_revalidates_static_index():
+    backend = importlib.import_module(flag_gems.index_add_.__module__)
+    index = torch.tensor([0, 2, 2], device=flag_gems.device)
+    src = torch.ones((3, 4), device=index.device)
+    out = torch.zeros_like(src)
+    with backend.use_trusted_index_add_inference():
+        # The first slice fits, but its root must be valid for all later slices.
+        with pytest.raises(AssertionError):
+            flag_gems.index_add_(out[:2], 0, index[:1], src[:1])
+        flag_gems.index_add_(out, 0, index, src)
+        expected = out.clone()
+        with pytest.raises(AssertionError):
+            flag_gems.index_add_(out[:2], 0, index, src)
+        index[0] = -1
+        with pytest.raises(AssertionError):
+            flag_gems.index_add_(out, 0, index, src)
+    torch.testing.assert_close(out, expected, rtol=0, atol=0)
