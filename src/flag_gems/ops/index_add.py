@@ -25,6 +25,42 @@ from flag_gems.utils.code_utils import IndentedBuffer
 logger = logging.getLogger(__name__)
 
 
+def _normalize_dim(inp, dim):
+    if inp.ndim == 0:
+        raise AssertionError("Expected self to have at least one dimension")
+    if dim < -inp.ndim or dim >= inp.ndim:
+        raise IndexError(
+            f"Dimension out of range (expected to be in range of "
+            f"[{-inp.ndim}, {inp.ndim - 1}], but got {dim})"
+        )
+    return dim % inp.ndim
+
+
+def _validate_index_add_args(inp, dim, index, src):
+    dim = _normalize_dim(inp, dim)
+    if index.ndim > 1:
+        raise AssertionError("Index is supposed to be a vector")
+    if index.dtype not in (torch.int32, torch.int64):
+        raise AssertionError("Expected dtype int32/int64 for index")
+    if inp.dtype != src.dtype:
+        raise AssertionError("Self and source should have the same dtype")
+    if inp.device != src.device:
+        raise AssertionError("Self and source should be on the same device")
+    if index.device != inp.device:
+        raise AssertionError("Index and self should be on the same device")
+    if inp.ndim != src.ndim:
+        raise AssertionError(
+            "Self and source should have the same number of dimensions"
+        )
+    if not all(inp.size(i) == src.size(i) for i in range(inp.ndim) if i != dim):
+        raise AssertionError("src.size(d) == self.size(d) for all dimensions d != dim")
+    if index.numel() != src.size(dim):
+        raise AssertionError(
+            "The dimth dimension of source must have the same size as the length of index"
+        )
+    return dim
+
+
 def generate_imports(code: IndentedBuffer) -> IndentedBuffer:
     code.writeline("import triton")
     code.writeline("import triton.language as tl")

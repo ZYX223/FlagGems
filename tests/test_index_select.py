@@ -53,3 +53,25 @@ def test_index_select(shape, dim, dtype):
         res_out = torch.index_select(inp, dim, index)
 
     utils.gems_assert_equal(res_out, ref_out)
+
+
+@pytest.mark.index_select
+@pytest.mark.skipif(
+    flag_gems.vendor_name not in ("mthreads", "ascend"), reason="Backend feature rows"
+)
+@pytest.mark.parametrize("padded", [False, True])
+@pytest.mark.parametrize("index_stride", [1, 2])
+def test_index_select_row_views(padded, index_stride):
+    # Vary the two strides independently. Adjacent storage holds valid but
+    # different row numbers so a flat read of a strided index is observable.
+    width = 512
+    storage = torch.arange(7 * width * 3, dtype=torch.float32).reshape(1, 7, -1)
+    x = storage[..., width : 2 * width]
+    idx = torch.tensor([3, 0, 1, 2, 3, 6, 4, 5])
+    source = storage.to(flag_gems.device)[..., width : 2 * width]
+    if not padded:
+        source = source.contiguous()
+    index = idx.to(flag_gems.device)[::index_stride]
+    actual = flag_gems.index_select(source, -2, index)
+    expected = x.index_select(1, idx[::index_stride])
+    torch.testing.assert_close(actual.cpu(), expected, atol=0, rtol=0)

@@ -15,6 +15,7 @@
 import importlib
 import random
 import time
+from contextlib import nullcontext
 
 import pytest
 import torch
@@ -215,3 +216,81 @@ def test_index_add_hygon_revalidates_static_index():
         with pytest.raises(AssertionError):
             flag_gems.index_add_(out, 0, index, src)
     torch.testing.assert_close(out, expected, rtol=0, atol=0)
+
+
+@pytest.mark.index_add_
+@pytest.mark.skipif(flag_gems.vendor_name != "ascend", reason="Ascend index validation")
+def test_ascend_index_add_empty_and_overlap():
+    inp = torch.ones((2, 3), device=flag_gems.device)
+    empty = torch.empty(0, dtype=torch.int64, device=inp.device)
+    src = inp.new_empty(2, 0)
+    assert flag_gems.index_add_(inp, -1, empty, src) is inp
+    copied = flag_gems.index_add(inp, -1, empty, src)
+    assert copied.data_ptr() != inp.data_ptr()
+    torch.testing.assert_close(copied, inp)
+
+    index = torch.arange(2, device=inp.device)
+    with pytest.raises(RuntimeError, match="overlaps"):
+        flag_gems.index_add_(inp, 1, index, inp[:, :2])
+
+
+@pytest.mark.index_add
+@pytest.mark.index_add_
+@pytest.mark.skipif(
+    flag_gems.vendor_name not in ("mthreads", "ascend"), reason="Backend row scatter"
+)
+def test_index_add_repeated_padded_rows():
+    idx = torch.tensor([2, 0, 2, 5, 0], dtype=torch.int32)
+    storage = torch.arange(2 * 5 * 240, dtype=torch.float32).reshape(2, 5, -1)
+    x = torch.ones((2, 6, 79))
+    expected = x.index_add(1, idx, storage[..., 7:86], alpha=-0.5)
+    dst = x.to(flag_gems.device)
+    index = idx.to(dst.device)
+    values = storage.to(dst.device)[..., 7:86]
+    result = flag_gems.index_add(dst, -2, index, values, alpha=-0.5)
+    torch.testing.assert_close(result.cpu(), expected, atol=0, rtol=0)
+    torch.testing.assert_close(dst.cpu(), x, atol=0, rtol=0)
+    assert flag_gems.index_add_(dst, -2, index, values, alpha=-0.5) is dst
+    torch.testing.assert_close(dst.cpu(), expected, atol=0, rtol=0)
+
+
+@pytest.mark.index_add_
+@pytest.mark.skipif(flag_gems.vendor_name != "mthreads", reason="Static MUSA indices")
+@torch.no_grad()
+def test_index_add_mutated_index(monkeypatch):
+    fn = flag_gems.index_add_
+    cache = fn.__globals__["index_bounds"].__globals__
+    monkeypatch.setitem(cache, "_STATIC", True)
+    scope = fn.__globals__["use_trusted_index_add_inference"]
+    x = torch.zeros((1, 7, 79), device=flag_gems.device)
+    src = torch.ones((1, 5, 79), device=x.device)
+    for trusted in (False, True):
+        idx = torch.arange(5, device=x.device)
+        with scope() if trusted else nullcontext():
+            fn(x, 1, idx, src)
+            before = x.clone()
+            idx[-1] = 7
+            with pytest.raises(AssertionError):
+                fn(x, 1, idx, src)
+            torch.testing.assert_close(x, before)
+
+
+@pytest.mark.index_add_
+@pytest.mark.skipif(flag_gems.vendor_name != "mthreads", reason="Static MUSA indices")
+@pytest.mark.parametrize("ordered", [False, True])
+@torch.no_grad()
+def test_index_add_trusted_chunk(ordered):
+    # The slice starts and ends inside a run of three. The unordered case
+    # instead has eight contributions per destination and reuses its segments.
+    ids = torch.arange(65544)
+    ids = ids // 3 if ordered else ids % 8193
+    index = ids.to(flag_gems.device)[1:-1]
+    src = torch.ones((1, index.numel(), 8))
+    x = torch.zeros((1, 21848, 8))
+    expected = x.index_add(1, ids[1:-1], src, alpha=0.5)
+    values = src.to(flag_gems.device)
+    fn = flag_gems.index_add_
+    with fn.__globals__["use_trusted_index_add_inference"]():
+        for _ in range(2):
+            out = fn(x.to(values.device), 1, index, values, alpha=0.5)
+            torch.testing.assert_close(out.cpu(), expected, atol=0, rtol=0)

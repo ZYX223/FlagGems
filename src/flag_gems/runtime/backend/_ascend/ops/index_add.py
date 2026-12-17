@@ -18,6 +18,7 @@ import torch
 import triton
 import triton.language as tl
 
+from flag_gems.ops.index_add import _validate_index_add_args
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import dim_compress, libentry
 from flag_gems.utils import triton_lang_extension as tle
@@ -79,6 +80,7 @@ def _index_add_contiguous_suffix_kernel(
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     ROW_BLOCKS_PER_PROGRAM: tl.constexpr,
+    FULL_COLUMNS: tl.constexpr,
     ACCUMULATE_FP32: tl.constexpr,
 ):
     pid_row_group = tle.program_id(axis=0)
@@ -100,15 +102,34 @@ def _index_add_contiguous_suffix_kernel(
             row = pid_row * BLOCK_M + row_offset
             row_mask = active_group & (row < row_count)
 
-            src_dim_idx = row % index_len
-            prefix_idx = row // index_len
+            # A masked load still needs a valid base address: the unused first
+            # row-group has pid_row == -1, so `row` is negative there and both
+            # `index + src_dim_idx` and `src + src_offsets` would be computed
+            # below the allocation. Masking the lanes does not help, because the
+            # Ascend lowering issues the scalar base address regardless and the
+            # core traps with
+            #   errorStr: The scalar instruction accesses an invalid GM address
+            # once that address is not mapped. Whether it is mapped depends on
+            # what the caching allocator placed before `src`, which is why this
+            # only fired after a larger index_add in the same process. Sanitize
+            # the coordinate before decoding, as the flat kernel below does.
+            safe_row = tl.where(row_mask, row, 0)
+
+            src_dim_idx = safe_row % index_len
+            prefix_idx = safe_row // index_len
             dst_dim_idx = tl.load(index + src_dim_idx, mask=row_mask, other=0).to(
                 tl.int64
             )
             valid = row_mask & (dst_dim_idx >= 0) & (dst_dim_idx < out_dim)
 
-            src_offsets = row * suffix_size + cols
-            out_offsets = (prefix_idx * out_dim + dst_dim_idx) * suffix_size + cols
+            safe_cols = cols
+            if not FULL_COLUMNS:
+                safe_cols = tl.minimum(cols, suffix_size - 1)
+            src_offsets = safe_row * suffix_size + safe_cols
+            # Keep the base scalar so complete columns retain vector stores.
+            # Masked atomics may still issue zero updates after Ascend lowering.
+            out_row = tl.where(valid, prefix_idx * out_dim + dst_dim_idx, 0)
+            out_offsets = out_row * suffix_size + safe_cols
             values = tl.load(src + src_offsets, mask=row_mask & col_mask, other=0.0)
             if ACCUMULATE_FP32:
                 values = values.to(tl.float32)
@@ -127,7 +148,7 @@ def _index_add_contiguous_suffix_flat_kernel(
     index,
     src,
     total_count,
-    index_len,
+    index_len: tl.constexpr,
     out_dim,
     suffix_size,
     alpha,
@@ -137,7 +158,7 @@ def _index_add_contiguous_suffix_flat_kernel(
 ):
     pid_group = tle.program_id(axis=0)
 
-    # A 1D layout is safer for leading-dim and tiny-suffix updates.  Program 0
+    # A 1D layout handles tiny-suffix updates.  Program 0
     # is a no-op for the same reason as the row-tiled kernel above.
     active_group = pid_group > 0
     for block_offset in tl.static_range(0, BLOCKS_PER_PROGRAM):
@@ -145,15 +166,19 @@ def _index_add_contiguous_suffix_flat_kernel(
         offsets = pid * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
         mask = active_group & (offsets < total_count)
 
-        cols = offsets % suffix_size
-        rows = offsets // suffix_size
+        # A neutral atomic update still needs a valid address. Sanitize the
+        # logical coordinate before decoding rows and columns, including pid 0.
+        safe_offsets = tl.where(mask, offsets, 0)
+        cols = safe_offsets % suffix_size
+        rows = safe_offsets // suffix_size
         src_dim_idx = rows % index_len
         prefix_idx = rows // index_len
         dst_dim_idx = tl.load(index + src_dim_idx, mask=mask, other=0).to(tl.int64)
         valid = mask & (dst_dim_idx >= 0) & (dst_dim_idx < out_dim)
 
         src_offsets = rows * suffix_size + cols
-        out_offsets = (prefix_idx * out_dim + dst_dim_idx) * suffix_size + cols
+        safe_dst_dim_idx = tl.minimum(tl.maximum(dst_dim_idx, 0), out_dim - 1)
+        out_offsets = (prefix_idx * out_dim + safe_dst_dim_idx) * suffix_size + cols
         values = tl.load(src + src_offsets, mask=mask, other=0.0)
         if ACCUMULATE_FP32:
             values = values.to(tl.float32)
@@ -285,6 +310,7 @@ def _run_contiguous_suffix_path(out, dim, index, src, alpha):
             BLOCK_M=block_m,
             BLOCK_N=block_n,
             ROW_BLOCKS_PER_PROGRAM=row_blocks_per_program,
+            FULL_COLUMNS=(suffix_size % block_n == 0),
             ACCUMULATE_FP32=(
                 out.dtype == torch.float32 and src.dtype == torch.bfloat16
             ),
@@ -295,11 +321,14 @@ def _run_contiguous_suffix_path(out, dim, index, src, alpha):
 def index_add(inp, dim, index, src, alpha=1):
     logger.debug("GEMS_ASCEND INDEX_ADD")
 
+    dim = _validate_index_add_args(inp, dim, index, src)
+    if src.numel() == 0:
+        return inp.clone(memory_format=torch.contiguous_format)
+
     inp = inp.contiguous()
     index = index.contiguous()
     src = src.contiguous()
 
-    dim = dim % inp.ndim
     inp_len = inp.size(dim)
     N = index.numel()
     M = src.numel() // N
@@ -350,10 +379,23 @@ def index_add(inp, dim, index, src, alpha=1):
 def index_add_(inp, dim, index, src, alpha=1):
     logger.debug("GEMS_ASCEND INDEX_ADD_")
 
+    dim = _validate_index_add_args(inp, dim, index, src)
+    if src is inp or index is inp:
+        raise RuntimeError(
+            "input overlaps with source or index; clone the overlapping tensor "
+            "before calling index_add_"
+        )
+    if src.numel() == 0:
+        return inp
+    if torch._C._is_alias_of(inp, src) or torch._C._is_alias_of(inp, index):
+        raise RuntimeError(
+            "input overlaps with source or index; clone the overlapping tensor "
+            "before calling index_add_"
+        )
+
     index = index.contiguous()
     src = src.contiguous()
 
-    dim = dim % inp.ndim
     inp_len = inp.size(dim)
     N = index.numel()
     M = src.numel() // N

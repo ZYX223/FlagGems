@@ -202,3 +202,58 @@ def test__index_put_impl__error_all_none(dtype):
 
     with pytest.raises(ValueError):
         flag_gems._index_put_impl_(inp, indices, values, accumulate=False, unsafe=False)
+
+
+@pytest.mark.index_put_impl_
+@pytest.mark.skipif(
+    flag_gems.vendor_name not in ("mthreads", "ascend"), reason="Backend row scatter"
+)
+@pytest.mark.parametrize("unsafe", [False, True])
+def test_index_put_impl_repeated_padded_rows(unsafe):
+    index = torch.tensor([-1, 1, 1, 0, 6])
+    storage = torch.arange(5 * 3 * 79, dtype=torch.float32).reshape(5, 1, -1)
+    x = torch.ones((7, 1, 79))
+    expected = x.index_put((index,), storage[..., 79:158], accumulate=True)
+    values = storage.to(flag_gems.device)[..., 79:158]
+    dst = x.to(flag_gems.device)
+    result = flag_gems._index_put_impl_(
+        dst, [index.to(dst.device)], values, accumulate=True, unsafe=unsafe
+    )
+    assert result is dst
+    torch.testing.assert_close(dst.cpu(), expected, atol=0, rtol=0)
+
+
+@pytest.mark.index_put_impl_
+@pytest.mark.skipif(flag_gems.vendor_name != "ascend", reason="Ascend prefix kernel")
+@pytest.mark.parametrize("broadcast", [False, True])
+def test_index_put_impl_prefix_broadcast(broadcast):
+    index = torch.tensor([-1, 1, 1, 0, 6])
+    x = torch.ones((7, 2, 5))
+    values = torch.tensor(3.0) if broadcast else torch.full((5, 2, 5), 3.0)
+    dst = x.to(flag_gems.device)
+    flag_gems._index_put_impl_(dst, [index.to(dst.device)], values.to(dst.device), True)
+    expected = x.index_put((index,), values, accumulate=True)
+    torch.testing.assert_close(dst.cpu(), expected, atol=0, rtol=0)
+    with pytest.raises(IndexError):
+        flag_gems._index_put_impl_(
+            dst, [index.to(dst.device) + 7], values.to(dst.device), True
+        )
+    torch.testing.assert_close(dst.cpu(), expected, atol=0, rtol=0)
+
+
+@pytest.mark.index_put
+@pytest.mark.index_put_
+@pytest.mark.skipif(flag_gems.vendor_name != "ascend", reason="Ascend row scatter")
+def test_index_put_public_repeated_rows():
+    # A padded launch can repeat program zero. Each input row must count once.
+    index = torch.arange(4096) % 1024
+    x = torch.ones((1024, 1, 64))
+    values = torch.ones((4096, 1, 64))
+    expected = x.index_put((index,), values, accumulate=True)
+    dst, src, idx = (t.to(flag_gems.device) for t in (x, values, index))
+    with flag_gems.use_gems(include=["index_put", "index_put_"]):
+        result = dst.index_put((idx,), src, accumulate=True)
+        torch.testing.assert_close(dst.cpu(), x, atol=0, rtol=0)
+        assert dst.index_put_((idx,), src, accumulate=True) is dst
+    torch.testing.assert_close(result.cpu(), expected, atol=0, rtol=0)
+    torch.testing.assert_close(dst.cpu(), expected, atol=0, rtol=0)
