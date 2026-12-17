@@ -234,161 +234,6 @@ addmm_kernel_prequant_tuned = libentry()(
 )
 
 
-def _read_attr(root, *names):
-    value = root
-    for name in names:
-        if value is None:
-            return None
-        try:
-            value = getattr(value, name)
-        except (AttributeError, RuntimeError):
-            return None
-    return value
-
-
-def _inline_tf32(mat1, mat2):
-    if mat1.dtype != torch.float32 or mat2.dtype != torch.float32:
-        return False
-    cuda_matmul = _read_attr(torch, "backends", "cuda", "matmul")
-    fp32_precision = _read_attr(cuda_matmul, "fp32_precision")
-    if fp32_precision is not None:
-        normalized_precision = str(fp32_precision).lower()
-        if normalized_precision in {"tf32", "high", "medium"}:
-            return True
-        if normalized_precision in {"ieee", "highest"}:
-            return False
-        # Some CUDA-compatible backends expose the newer attribute but use
-        # ``none`` to mean that it is unsupported.  In that case the legacy
-        # backend switch remains authoritative.
-        if normalized_precision not in {"", "none"}:
-            return False
-
-    allow_tf32 = _read_attr(cuda_matmul, "allow_tf32")
-    if allow_tf32 is not None:
-        return bool(allow_tf32)
-
-    get_precision = _read_attr(torch, "get_float32_matmul_precision")
-    if callable(get_precision):
-        try:
-            precision = get_precision()
-        except (AttributeError, RuntimeError):
-            return False
-        return str(precision).lower() in {"high", "medium"}
-    return False
-
-
-@libentry()
-@libtuner(
-    configs=runtime.get_tuned_config("addmm"),
-    key=["M", "N", "K", "stride_am", "stride_bk", "ALLOW_TF32"],
-    strategy=["align32", "align32", "align32", "align32", "align32", "default"],
-    warmup=5,
-    rep=10,
-)
-@triton.heuristics(_hcu.HEURISTICS_CONFIGS["addmm"])
-@triton.jit(do_not_specialize=["alpha", "beta"])
-def addmm_kernel(
-    a_ptr,
-    b_ptr,
-    i_ptr,
-    c_ptr,
-    alpha,
-    beta,
-    M,
-    N,
-    K,
-    stride_am,
-    stride_ak,
-    stride_bk,
-    stride_bn,
-    stride_im,
-    stride_in,
-    stride_cm,
-    stride_cn,
-    BLOCK_SIZE_M: tl.constexpr,
-    BLOCK_SIZE_N: tl.constexpr,
-    BLOCK_SIZE_K: tl.constexpr,
-    GROUP_M: tl.constexpr,
-    UPGRADE: tl.constexpr,
-    UPGRADE_A_OFFS: tl.constexpr,
-    UPGRADE_B_OFFS: tl.constexpr,
-    UPGRADE_C_OFFS: tl.constexpr,
-    BIAS_IS_VECTOR: tl.constexpr,
-    BIAS_IS_SCALAR: tl.constexpr,
-    ALLOW_TF32: tl.constexpr,
-):
-    if UPGRADE:
-        pid = ext.program_id(0)
-    else:
-        pid = tl.program_id(0)
-
-    grid_m = tl.cdiv(M, BLOCK_SIZE_M)
-    grid_n = tl.cdiv(N, BLOCK_SIZE_N)
-    # Visit neighboring M tiles before advancing N to improve B-tile reuse.
-    width = GROUP_M * grid_n
-    group_id = pid // width
-    group_size = min(grid_m - group_id * GROUP_M, GROUP_M)
-    pid_m = group_id * GROUP_M + (pid % group_size)
-    pid_n = (pid % width) // group_size
-
-    if UPGRADE_A_OFFS:
-        offs_m = (pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)).to(tl.int64)
-    else:
-        offs_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
-    if UPGRADE_B_OFFS:
-        offs_n = (pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)).to(tl.int64)
-    else:
-        offs_n = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
-    offs_k = tl.arange(0, BLOCK_SIZE_K)
-    a_ptrs = a_ptr + offs_m[:, None] * stride_am + offs_k[None, :] * stride_ak
-    b_ptrs = b_ptr + offs_k[:, None] * stride_bk + offs_n[None, :] * stride_bn
-
-    accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
-    for k in range(0, tl.cdiv(K, BLOCK_SIZE_K)):
-        a = tl.load(
-            a_ptrs,
-            mask=(offs_m[:, None] < M) & (offs_k[None, :] < K - k * BLOCK_SIZE_K),
-            other=0.0,
-        )
-        b = tl.load(
-            b_ptrs,
-            mask=(offs_k[:, None] < K - k * BLOCK_SIZE_K) & (offs_n[None, :] < N),
-            other=0.0,
-        )
-        if ALLOW_TF32:
-            a = round_tf32_rne(a)
-            b = round_tf32_rne(b)
-        accumulator += tl.dot(a, b, allow_tf32=ALLOW_TF32)
-        a_ptrs += BLOCK_SIZE_K * stride_ak
-        b_ptrs += BLOCK_SIZE_K * stride_bk
-
-    if UPGRADE_C_OFFS:
-        store_m = (pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)).to(tl.int64)
-        store_n = (pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)).to(tl.int64)
-    else:
-        store_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
-        store_n = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
-    c_ptrs = c_ptr + stride_cm * store_m[:, None] + stride_cn * store_n[None, :]
-    mask = (store_m[:, None] < M) & (store_n[None, :] < N)
-    # PyTorch ignores bias, including NaN and Inf values, when beta is zero.
-    if beta == 0:
-        result = accumulator * alpha
-    else:
-        if BIAS_IS_VECTOR:
-            bias_tile = tl.load(
-                i_ptr + stride_in * store_n,
-                mask=store_n < N,
-                other=0.0,
-            )[None, :]
-        elif BIAS_IS_SCALAR:
-            bias_tile = tl.load(i_ptr)
-        else:
-            i_ptrs = i_ptr + stride_im * store_m[:, None] + stride_in * store_n[None, :]
-            bias_tile = tl.load(i_ptrs, mask=mask, other=0.0)
-        result = accumulator * alpha + bias_tile.to(accumulator.dtype) * beta
-    tl.store(c_ptrs, result.to(c_ptr.dtype.element_ty), mask=mask)
-
-
 @libentry()
 @triton.jit(do_not_specialize=["alpha", "beta"])
 def addmm_fallback_kernel(
@@ -499,7 +344,7 @@ def _fallback_addmm(bias, mat1, mat2, out, beta, alpha):
     return out
 
 
-def _addmm_impl(bias, mat1, mat2, out, beta, alpha, *, inline=False):
+def _addmm_impl(bias, mat1, mat2, out, beta, alpha):
     assert mat1.shape[1] == mat2.shape[0], "Incompatible dimensions"
     assert broadcastable_to(
         bias.shape, (mat1.shape[0], mat2.shape[1])
@@ -530,15 +375,9 @@ def _addmm_impl(bias, mat1, mat2, out, beta, alpha, *, inline=False):
     fallback_mat1 = mat1
     fallback_mat2 = mat2
     fallback_out = out
-    if inline:
-        kernel = addmm_kernel
-        dot_options = {"ALLOW_TF32": _inline_tf32(mat1, mat2)}
-        inputs_rne = False
-    else:
-        precision = float32_dot_precision(mat1.dtype, mat2.dtype, mat1.device.type)
-        inputs_rne = mat1.dtype == mat2.dtype == torch.float32 and precision == "tf32"
-        kernel = addmm_kernel_prequant_tuned if inputs_rne else addmm_kernel_prequant
-        dot_options = {"INPUTS_RNE": inputs_rne, "FLOAT32_PRECISION": precision}
+    precision = float32_dot_precision(mat1.dtype, mat2.dtype, mat1.device.type)
+    inputs_rne = mat1.dtype == mat2.dtype == torch.float32 and precision == "tf32"
+    kernel = addmm_kernel_prequant_tuned if inputs_rne else addmm_kernel_prequant
 
     if inputs_rne:
         # Stage each logical input once and fuse the original layout materialization.
@@ -584,7 +423,8 @@ def _addmm_impl(bias, mat1, mat2, out, beta, alpha, *, inline=False):
                 GROUP_M=8,
                 BIAS_IS_VECTOR=bias_is_vector,
                 BIAS_IS_SCALAR=bias_is_scalar,
-                **dot_options,
+                INPUTS_RNE=inputs_rne,
+                FLOAT32_PRECISION=precision,
             )
         return out
     except RuntimeError as e:
@@ -606,11 +446,6 @@ def _addmm_impl(bias, mat1, mat2, out, beta, alpha, *, inline=False):
             beta,
             alpha,
         )
-
-
-def _addmm_inline(bias, mat1, mat2, *, beta=1, alpha=1):
-    """Round operands in the dot loop without staging full FP32 tensors."""
-    return _addmm_impl(bias, mat1, mat2, None, beta, alpha, inline=True)
 
 
 def addmm(bias, mat1, mat2, *, beta=1, alpha=1):
