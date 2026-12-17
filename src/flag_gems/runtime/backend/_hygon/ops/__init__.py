@@ -15,6 +15,7 @@
 # Hygon internal implementation for attention
 from ._scaled_dot_product_flash_attention import _scaled_dot_product_flash_attention
 from .adaptive_max_pool3d_backward import adaptive_max_pool3d_backward
+from .addmm import addmm, addmm_dtype, addmm_dtype_out, addmm_out
 from .addr import addr
 from .any import any, any_dim, any_dims
 from .attention import (
@@ -132,6 +133,10 @@ __all__ = [
     "_scaled_dot_product_flash_attention",
     "_unique2",
     "adaptive_max_pool3d_backward",
+    "addmm",
+    "addmm_dtype",
+    "addmm_dtype_out",
+    "addmm_out",
     "addr",
     "any",
     "any_dim",

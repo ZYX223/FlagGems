@@ -12,10 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from .addmm_silu import addmm_silu
 from .sparse_attention import sparse_attn_triton
 from .top_k_per_row_prefill import top_k_per_row_prefill
 
 __all__ = [
+    "addmm_silu",
     "sparse_attn_triton",
     "top_k_per_row_prefill",
 ]

@@ -506,92 +506,106 @@ max:
     BLOCK_N: 512
   num_warps: 8
 addmm:
-- META:
+- &addmm_0
+  META:
     BLOCK_SIZE_M: 32
     BLOCK_SIZE_N: 32
     BLOCK_SIZE_K: 128
   num_stages: 1
   num_warps: 4
   num_ldmatrixes: 0
-- META:
+- &addmm_1
+  META:
     BLOCK_SIZE_M: 128
     BLOCK_SIZE_N: 64
     BLOCK_SIZE_K: 32
   num_stages: 1
   num_warps: 8
   num_ldmatrixes: 0
-- META:
+- &addmm_2
+  META:
     BLOCK_SIZE_M: 64
     BLOCK_SIZE_N: 64
     BLOCK_SIZE_K: 32
   num_stages: 1
   num_warps: 4
   num_ldmatrixes: 0
-- META:
+- &addmm_3
+  META:
     BLOCK_SIZE_M: 32
     BLOCK_SIZE_N: 64
     BLOCK_SIZE_K: 128
   num_stages: 3
   num_warps: 4
   num_ldmatrixes: 1
-- META:
+- &addmm_4
+  META:
     BLOCK_SIZE_M: 64
     BLOCK_SIZE_N: 64
     BLOCK_SIZE_K: 128
   num_stages: 1
   num_warps: 4
   num_ldmatrixes: 1
-- META:
+- &addmm_5
+  META:
     BLOCK_SIZE_M: 128
     BLOCK_SIZE_N: 128
     BLOCK_SIZE_K: 32
   num_stages: 2
   num_warps: 4
   num_ldmatrixes: 1
-- META:
+- &addmm_6
+  META:
     BLOCK_SIZE_M: 128
     BLOCK_SIZE_N: 128
     BLOCK_SIZE_K: 64
   num_stages: 1
   num_warps: 4
   num_ldmatrixes: 1
-- META:
+- &addmm_7
+  META:
     BLOCK_SIZE_M: 128
     BLOCK_SIZE_N: 256
     BLOCK_SIZE_K: 64
   num_stages: 3
   num_warps: 8
-- META:
+- &addmm_8
+  META:
     BLOCK_SIZE_M: 64
     BLOCK_SIZE_N: 256
     BLOCK_SIZE_K: 32
   num_stages: 4
   num_warps: 4
-- META:
+- &addmm_9
+  META:
     BLOCK_SIZE_M: 128
     BLOCK_SIZE_N: 128
     BLOCK_SIZE_K: 32
   num_stages: 4
   num_warps: 4
-- META:
+- &addmm_10
+  META:
     BLOCK_SIZE_M: 128
     BLOCK_SIZE_N: 64
     BLOCK_SIZE_K: 32
   num_stages: 4
   num_warps: 4
-- META:
+- &addmm_11
+  META:
     BLOCK_SIZE_M: 64
     BLOCK_SIZE_N: 128
     BLOCK_SIZE_K: 32
   num_stages: 4
   num_warps: 4
-- META:
+- &addmm_12
+  META:
     BLOCK_SIZE_M: 128
     BLOCK_SIZE_N: 32
     BLOCK_SIZE_K: 32
   num_stages: 4
   num_warps: 4
-- META:
+- &addmm_13
+  META:
     BLOCK_SIZE_M: 64
     BLOCK_SIZE_N: 32
     BLOCK_SIZE_K: 32
@@ -661,6 +675,99 @@ addmm:
     BLOCK_SIZE_K: 32
   num_stages: 5
   num_warps: 8
+addmm_grouped:
+- *addmm_0
+- *addmm_1
+- *addmm_2
+- META:
+    BLOCK_SIZE_M: 64
+    BLOCK_SIZE_N: 64
+    BLOCK_SIZE_K: 32
+  num_stages: 2
+  num_warps: 4
+  num_ldmatrixes: 0
+- *addmm_3
+- *addmm_4
+- *addmm_5
+- *addmm_6
+- *addmm_7
+- *addmm_8
+- *addmm_9
+- *addmm_10
+- *addmm_11
+- *addmm_12
+- *addmm_13
+- META:
+    BLOCK_SIZE_M: 32
+    BLOCK_SIZE_N: 64
+    BLOCK_SIZE_K: 32
+  num_stages: 5
+  num_warps: 2
+addmm_tiled:
+- META:
+    BLOCK_SIZE_M: 128
+    BLOCK_SIZE_N: 128
+    BLOCK_SIZE_K: 32
+    GROUP_SIZE_M: 1
+  num_warps: 4
+  num_stages: 2
+- META:
+    BLOCK_SIZE_M: 128
+    BLOCK_SIZE_N: 256
+    BLOCK_SIZE_K: 32
+    GROUP_SIZE_M: 1
+  num_warps: 4
+  num_stages: 1
+- META:
+    BLOCK_SIZE_M: 128
+    BLOCK_SIZE_N: 256
+    BLOCK_SIZE_K: 32
+    GROUP_SIZE_M: 8
+  num_warps: 4
+  num_stages: 1
+- META:
+    BLOCK_SIZE_M: 128
+    BLOCK_SIZE_N: 128
+    BLOCK_SIZE_K: 32
+    GROUP_SIZE_M: 1
+  num_warps: 4
+  num_stages: 1
+addmm_short_k:
+- META:
+    BLOCK_SIZE_M: 16
+    BLOCK_SIZE_N: 64
+    BLOCK_SIZE_K: 16
+    GROUP_SIZE_M: 8
+  num_warps: 4
+  num_stages: 1
+- META:
+    BLOCK_SIZE_M: 32
+    BLOCK_SIZE_N: 64
+    BLOCK_SIZE_K: 16
+    GROUP_SIZE_M: 8
+  num_warps: 4
+  num_stages: 1
+- META:
+    BLOCK_SIZE_M: 32
+    BLOCK_SIZE_N: 128
+    BLOCK_SIZE_K: 16
+    GROUP_SIZE_M: 8
+  num_warps: 8
+  num_stages: 1
+- META:
+    BLOCK_SIZE_M: 64
+    BLOCK_SIZE_N: 64
+    BLOCK_SIZE_K: 16
+    GROUP_SIZE_M: 8
+  num_warps: 4
+  num_stages: 1
+- META:
+    BLOCK_SIZE_M: 64
+    BLOCK_SIZE_N: 64
+    BLOCK_SIZE_K: 16
+    GROUP_SIZE_M: 8
+  num_warps: 8
+  num_stages: 1
 cross_entropy_loss:
 - META:
     BLOCK_C: 256

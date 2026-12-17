@@ -482,3 +482,36 @@ def test_addmm_dtype_out_beta_zero_ignores_bias():
         ref_out = ref_out.to(flag_gems.device)
     assert torch.isfinite(out).all()
     utils.gems_assert_close(out, ref_out, torch.float32, reduce_dim=K)
+
+
+@pytest.mark.addmm
+@pytest.mark.skipif(flag_gems.vendor_name != "hygon", reason="Hygon fast FP32")
+@pytest.mark.parametrize("m,k,n", [(17, 7, 64), (128, 512, 256), (8193, 1024, 256)])
+def test_addmm_hygon_fused(monkeypatch, m, k, n):
+    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", True)
+    # Exact binary inputs also exercise a partial output tile without a dtype tolerance.
+    a = torch.randint(-2, 3, (m, k), device=flag_gems.device).float() / 16
+    b = torch.randint(-2, 3, (n, k), device=flag_gems.device).float().t() / 16
+    bias = torch.randn(n, device=flag_gems.device).round() / 16
+    ref = torch.addmm(bias, a, b)
+    with flag_gems.use_gems(include=["addmm"]):
+        actual = torch.addmm(bias, a, b)
+    torch.testing.assert_close(actual, ref, rtol=0, atol=0)
+    fused = flag_gems.addmm_silu(bias, a, b)
+    torch.testing.assert_close(
+        fused, torch.nn.functional.silu(ref), rtol=1e-5, atol=1e-6
+    )
+
+
+@pytest.mark.addmm
+@pytest.mark.skipif(flag_gems.vendor_name != "hygon", reason="Hygon fast FP32")
+def test_addmm_hygon_sliced_weight(monkeypatch):
+    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", True)
+    # The middle slice has both a storage offset and a gap between columns.
+    a = torch.randn((8193, 512), device=flag_gems.device)
+    w = torch.randn((512, 1536), device=flag_gems.device)
+    b = w[:, 512:1024].t()
+    bias = torch.randn(512, device=flag_gems.device)
+    for op in (flag_gems.addmm, flag_gems.addmm_silu):
+        expected = op(bias, a, b.t().contiguous().t())
+        torch.testing.assert_close(op(bias, a, b), expected, rtol=0, atol=0)
