@@ -951,3 +951,15 @@ adaptive_max_pool3d:
     - [[2, 8, 16, 32, 32], [4, 16, 16]]
     - [[1, 16, 7, 12, 12], [3, 6, 6]]
   shape_desc: "[input_shape, output_size]"
+
+cat_rne:
+  shapes: &rne_feature_shapes
+    - [4097, 257]
+    - [16384, 512]
+    - [1, 131072, 512]
+    - [1, 327660, 512]
+  shape_desc: "Shape of each of three inputs, concatenated on the last axis"
+
+silu_rne:
+  shapes: *rne_feature_shapes
+  shape_desc: "Input shape"
