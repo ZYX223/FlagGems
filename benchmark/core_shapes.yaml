@@ -963,3 +963,21 @@ cat_rne:
 silu_rne:
   shapes: *rne_feature_shapes
   shape_desc: "Input shape"
+
+add_add_silu:
+  shapes:
+    - [17, 513]
+    - [128, 512]
+    - [4096, 512]
+    - [1, 45881, 512]
+    - [2, 65532, 512]
+  shape_desc: "Shape of each of the three inputs"
+
+gather_gather_add_silu:
+  shapes:
+    - [2, 37, 19, 23, 513]
+    - [1, 327660, 40962, 40962, 512]
+    - [1, 524288, 1038240, 40962, 512]
+    - [1, 524288, 40962, 1038240, 512]
+    - [1, 493280, 40962, 1038240, 512]
+  shape_desc: "Batch, edges, sender rows, receiver rows, features"
