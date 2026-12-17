@@ -114,6 +114,42 @@ def test_mm(M, N, K, dtype, b_column_major):
     utils.gems_assert_close(res_out, ref_out, dtype, reduce_dim=K, atol=_mm_atol_base())
 
 
+@pytest.mark.mm
+@pytest.mark.skipif(flag_gems.vendor_name != "hygon", reason="Hygon XF32 paths")
+@pytest.mark.parametrize(
+    "m, n, k, transpose_a",
+    [
+        (129, 65, 0, False),
+        (129, 65, 97, False),
+        (2049, 512, 1024, False),
+        (129, 128, 4097, True),
+        (513, 512, 4097, True),
+    ],
+)
+def test_mm_hygon_xf32(m, n, k, transpose_a, monkeypatch):
+    from triton.compiler.compiler import make_backend
+    from triton.runtime import driver
+
+    backend = make_backend(driver.active.get_current_target())
+    if "tf32" not in backend.parse_options({}).allowed_dot_input_precisions:
+        pytest.skip("XF32 requires a TF32-capable compiler")
+
+    def rne(x):
+        bits = x.view(torch.int32)
+        return ((bits + 0xFFF + ((bits >> 13) & 1)) & -8192).view(torch.float32)
+
+    a = torch.randn((k, m) if transpose_a else (m, k), device=flag_gems.device)
+    if transpose_a:
+        a = a.t()
+    b = torch.randn((k, n), device=flag_gems.device) / max(k, 1) ** 0.5
+    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
+    ref = torch.mm(rne(a), rne(b))
+    torch.backends.cuda.matmul.allow_tf32 = True
+    with flag_gems.use_gems(include=["mm"]):
+        result = torch.mm(a, b)
+    torch.testing.assert_close(result, ref, rtol=1e-4, atol=2e-5)
+
+
 @pytest.mark.mm_w8a8_fp8
 @pytest.mark.parametrize(
     "M, N, K",
