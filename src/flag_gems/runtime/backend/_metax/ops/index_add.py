@@ -109,17 +109,10 @@ def _volume(shape):
 
 def _can_use_contiguous_suffix_path(inp, dim, index, src):
     return (
-        src.numel() > 0
-        and inp.ndim == src.ndim
-        and 0 <= dim < inp.ndim
-        and index.ndim == 1
-        and index.dtype in (torch.int32, torch.int64)
-        and inp.dtype == src.dtype
+        index.ndim == 1
         and inp.dtype in (torch.float16, torch.float32, torch.bfloat16)
-        and index.numel() == src.size(dim)
         and inp.is_contiguous()
         and src.is_contiguous()
-        and all(inp.size(i) == src.size(i) for i in range(inp.ndim) if i != dim)
         and _volume(src.shape[dim + 1 :]) > 1
     )
 
@@ -323,43 +316,6 @@ def _run_contiguous_suffix_path(out, dim, index, src, alpha):
     return _run_contiguous_suffix_tile_path(out, dim, index, src, alpha)
 
 
-def _index_add_contiguous_(inp, dim, index, src, alpha=1):
-    logger.debug("GEMS_METAX INDEX_ADD_")
-
-    normalized_dim = _validate_index_add_args(inp, dim, index, src)
-    if src is inp or index is inp:
-        raise RuntimeError(
-            "input overlaps with source or index; clone the overlapping tensor "
-            "before calling index_add_"
-        )
-    if src.numel() == 0:
-        return inp
-    if torch._C._is_alias_of(inp, src) or torch._C._is_alias_of(inp, index):
-        raise RuntimeError(
-            "input overlaps with source or index; clone the overlapping tensor "
-            "before calling index_add_"
-        )
-
-    index = _resolve_index_for_kernel(index).contiguous()
-
-    if not _can_use_contiguous_suffix_path(inp, normalized_dim, index, src):
-        if not inp.is_contiguous() or not src.is_contiguous():
-            out = _common_index_add(
-                inp.contiguous(), dim, index, src.contiguous(), alpha
-            )
-            inp.copy_(out)
-            return inp
-        return _common_index_add_(inp, dim, index, src, alpha)
-
-    _assert_index_in_bounds(index, inp.size(normalized_dim))
-    accumulate_fp32 = inp.dtype == torch.bfloat16
-    out = inp.float() if accumulate_fp32 else inp
-    res = _run_contiguous_suffix_path(out, normalized_dim, index, src, alpha)
-    if accumulate_fp32:
-        inp.copy_(res)
-    return inp
-
-
 @libentry()
 @triton.jit
 def _index_add_rows_512(dst, index, src):
@@ -372,28 +328,44 @@ def _index_add_rows_512(dst, index, src):
 
 def index_add_(inp, dim, index, src, alpha=1):
     logger.debug("GEMS_METAX INDEX_ADD_")
+    dim = _validate_index_add_args(inp, dim, index, src)
+    if src.numel() == 0:
+        return inp
+    if torch._C._is_alias_of(inp, src) or torch._C._is_alias_of(inp, index):
+        raise RuntimeError(
+            "input overlaps with source or index; clone the overlapping tensor "
+            "before calling index_add_"
+        )
+
+    index = _resolve_index_for_kernel(index).contiguous()
+    if not _can_use_contiguous_suffix_path(inp, dim, index, src):
+        if not inp.is_contiguous() or not src.is_contiguous():
+            out = _common_index_add(
+                inp.contiguous(), dim, index, src.contiguous(), alpha
+            )
+            inp.copy_(out)
+            return inp
+        return _common_index_add_(inp, dim, index, src, alpha)
+
+    _assert_index_in_bounds(index, inp.size(dim))
+    # One program owns one source row. Its source offsets use 32-bit arithmetic.
     if (
-        dim in (1, -2)
-        and inp.ndim == src.ndim == 3
-        and inp.shape[0] == src.shape[0] == 1
-        and inp.shape[2] == src.shape[2] == 512
+        dim == 1
+        and inp.ndim == 3
+        and inp.size(0) == 1
+        and inp.size(2) == 512
+        and inp.dtype == torch.float32
         and alpha == 1
-        and inp.dtype == src.dtype == torch.float32
-        and index.ndim == 1
-        and index.dtype in (torch.int32, torch.int64)
-        and inp.device == src.device == index.device
-        and inp.device.type == "cuda"
-        and inp.is_contiguous()
-        and src.is_contiguous()
-        and index.is_contiguous()
-        and 0 < src.numel() < 2**31
+        and src.numel() < 2**31
         and inp.numel() < 2**31
     ):
-        _validate_index_add_args(inp, dim, index, src)
-        assert ((0 <= index) * (index < inp.size(dim))).equal(
-            torch.ones(tuple(index.shape), dtype=torch.bool, device=inp.device)
-        ), _INDEX_OUT_OF_BOUNDS_MESSAGE
         with torch_device_fn.device(inp.device):
             _index_add_rows_512[(index.numel(),)](inp, index, src, num_warps=4)
         return inp
-    return _common_index_add_(inp, dim, index, src, alpha)
+
+    accumulate_fp32 = inp.dtype == torch.bfloat16
+    out = inp.float() if accumulate_fp32 else inp
+    _run_contiguous_suffix_path(out, dim, index, src, alpha)
+    if accumulate_fp32:
+        inp.copy_(out)
+    return inp
