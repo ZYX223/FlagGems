@@ -1288,7 +1288,23 @@ _FULL_CONFIG = (
     ("zero_", zero_),
     ("zeros", zeros),
     ("zeros_like", zeros_like),
-) + runtime.backend.get_extra_op_config()
+)
+
+# shortcut: Scope these schemas until the base exports their generic implementations.
+if vendor_name in ("hygon", "mthreads"):
+    _FULL_CONFIG += (
+        ("_foreach_add_.Scalar", _foreach_add__Scalar),
+        ("_foreach_addcdiv_.ScalarList", _foreach_addcdiv__ScalarList),
+        ("_foreach_addcmul_.Scalar", _foreach_addcmul__Scalar),
+        ("_foreach_div_.ScalarList", _foreach_div__ScalarList),
+        ("_foreach_lerp_.Scalar", _foreach_lerp__Scalar),
+        ("_foreach_mul_.Scalar", _foreach_mul__Scalar),
+        ("_foreach_sqrt", _foreach_sqrt),
+    )
+if vendor_name == "mthreads":
+    _FULL_CONFIG += (("_foreach_norm.Scalar", _foreach_norm),)
+if vendor_name == "ascend":
+    _FULL_CONFIG += (("new_zeros", new_zeros),)
 
 # Cache mapping from function name -> list of _FULL_CONFIG entries for quick lookup
 FULL_CONFIG_BY_FUNC = {}

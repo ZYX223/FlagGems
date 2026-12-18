@@ -12,6 +12,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from .addmm import addmm, addmm_dtype, addmm_dtype_out, addmm_out
+from .addmm import (
+    addmm,
+    addmm_dtype,
+    addmm_dtype_out,
+    addmm_out,
+    addmm_rne,
+    can_addmm_rne,
+)
 
-__all__ = ["addmm", "addmm_dtype", "addmm_dtype_out", "addmm_out"]
+__all__ = [
+    "addmm",
+    "addmm_dtype",
+    "addmm_dtype_out",
+    "addmm_out",
+    "addmm_rne",
+    "can_addmm_rne",
+]

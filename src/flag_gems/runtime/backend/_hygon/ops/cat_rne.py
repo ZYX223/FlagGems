@@ -22,7 +22,8 @@ from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import libentry
 from flag_gems.utils.matmul_precision import round_tf32_rne
 
-from ..ops.addmm.kernels import _canonicalize_prerounded_tf32
+from .addmm.kernels import _canonicalize_prerounded_tf32
+from .mm import _precision
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +75,35 @@ def _cat_rne_kernel(
     tl.store(raw.to(tl.pointer_type(tl.uint32)) + dest, bits, mask=mask)
     tl.store(
         rounded + dest, _canonicalize_prerounded_tf32(round_tf32_rne(value)), mask=mask
+    )
+
+
+def can_cat_rne(xs, dim):
+    """Check whether a last-axis concatenation can feed the tiled XF32 path."""
+    if len(xs) != 3:
+        return False
+    first = xs[0]
+    if first.ndim not in (2, 3) or dim not in (-1, first.ndim - 1):
+        return False
+    if first.device.type != "cuda" or any(
+        x.shape[:-1] != first.shape[:-1]
+        or not x.numel()
+        or x.device != first.device
+        or x.dtype != torch.float32
+        or x.is_neg()
+        for x in xs
+    ):
+        return False
+    m = first.numel() // first.size(-1)
+    k = sum(x.size(-1) for x in xs)
+    # Estimate the tiled AddMM threshold with its smallest supported output width.
+    return (
+        m >= 512
+        and k >= 128
+        and k % 32 == 0
+        and m * k >= 2**23
+        and 4 * (m * k + k * 256) <= 2**31
+        and _precision(first, first) == "tf32"
     )
 
 

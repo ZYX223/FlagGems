@@ -22,7 +22,7 @@ from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import libentry
 from flag_gems.utils import triton_lang_extension as ext
 
-from ..ops.index_add import prepare_index_for_triton_kernel
+from .index_add import prepare_index_for_triton_kernel
 
 logger = logging.getLogger(__name__)
 

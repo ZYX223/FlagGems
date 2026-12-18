@@ -19,8 +19,8 @@ import triton.language as tl
 
 from flag_gems.runtime import torch_device_fn
 
-from ..ops.addmm import _project_tf32, addmm
-from ..ops.gemm_common import round_tf32_rne
+from .addmm import _project_tf32, addmm
+from .gemm_common import round_tf32_rne
 from .silu_addmm import _eligible, silu_addmm
 
 logger = logging.getLogger(__name__)

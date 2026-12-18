@@ -22,8 +22,8 @@ from flag_gems.ops.silu import silu
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import libentry
 
-from ..ops.addmm import _can_project_tf32, _project_tf32, addmm
-from ..ops.gemm_common import round_tf32_rne
+from .addmm import _can_project_tf32, _project_tf32, addmm
+from .gemm_common import round_tf32_rne
 
 logger = logging.getLogger(__name__)
 

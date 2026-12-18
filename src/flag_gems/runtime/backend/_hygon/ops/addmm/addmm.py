@@ -225,6 +225,30 @@ def _addmm_impl(
     return out
 
 
+def can_addmm_rne(bias, a, b, *, beta=1, alpha=1):
+    """Whether tiled AddMM can consume an already rounded left operand."""
+    return (
+        _use_tiled_kernel(True, a, b)
+        and _supports_tf32(driver.active.get_current_target())
+        and _can_preround(
+            bias,
+            a,
+            b,
+            None,
+            float32_dot_precision(a.dtype, b.dtype, a.device.type),
+            alpha,
+            beta,
+        )
+    )
+
+
+def addmm_rne(bias, a, b, *, b_rne=False):
+    """Use the canonical XF32 left operand and optionally a pre-rounded RHS."""
+    return _addmm_impl(
+        bias, a, b, None, 1, 1, canonical_a=a, canonical_b=b if b_rne else None
+    )
+
+
 def addmm(bias, mat1, mat2, *, beta=1, alpha=1):
     logger.debug("GEMS_HYGON ADDMM")
     return _addmm_impl(bias, mat1, mat2, None, beta, alpha)

@@ -56,6 +56,7 @@ from .feature_dropout import feature_dropout_
 from .flip import flip
 from .fmod_ import fmod_, fmod_scalar_, fmod_tensor_
 from .gather import gather, gather_backward
+from .gather_gather_add import gather_gather_add
 from .histc import histc
 from .im2col import im2col
 from .index_add import index_add, index_add_
@@ -118,19 +119,16 @@ from .w8a8_block_fp8_matmul import w8a8_block_fp8_matmul
 from .zeros import zero_, zeros
 from .zeros_like import zeros_like
 
-EXTRA_OP_CONFIG = (
-    ("_foreach_add_.Scalar", _foreach_add__Scalar),
-    ("_foreach_addcdiv_.ScalarList", _foreach_addcdiv__ScalarList),
-    ("_foreach_addcmul_.Scalar", _foreach_addcmul__Scalar),
-    ("_foreach_div_.ScalarList", _foreach_div__ScalarList),
-    ("_foreach_lerp_.Scalar", _foreach_lerp__Scalar),
-    ("_foreach_mul_.Scalar", _foreach_mul__Scalar),
-    ("_foreach_norm.Scalar", _foreach_norm),
-    ("_foreach_sqrt", _foreach_sqrt),
-)
-
 __all__ = [
     "_conj",
+    "_foreach_add__Scalar",
+    "_foreach_addcdiv__ScalarList",
+    "_foreach_addcmul__Scalar",
+    "_foreach_div__ScalarList",
+    "_foreach_lerp__Scalar",
+    "_foreach_mul__Scalar",
+    "_foreach_norm",
+    "_foreach_sqrt",
     "_index_put_impl_",
     "_unique2",
     "all",
@@ -171,6 +169,7 @@ __all__ = [
     "fmod_tensor_",
     "gather",
     "gather_backward",
+    "gather_gather_add",
     "histc",
     "im2col",
     "index_add",
@@ -253,26 +252,32 @@ __all__ = [
 
 
 if get_device_capability(current_device())[0] >= 3:
+    from .add_add_silu_addmm import add_add_silu_addmm  # noqa: F401
     from .addmm import addmm, addmm_dtype, addmm_dtype_out, addmm_out  # noqa: F401
+    from .addmm_silu_addmm import addmm_silu_addmm  # noqa: F401
     from .baddbmm import baddbmm, baddbmm_out  # noqa: F401
     from .bmm import bmm  # noqa: F401
+    from .gather_gather_add_silu_addmm import gather_gather_add_silu_addmm  # noqa: F401
     from .gelu import gelu  # noqa: F401
     from .mm import mm  # noqa: F401
+    from .silu_addmm import silu_addmm  # noqa: F401
     from .tanh import tanh  # noqa: F401
 
     __all__.extend(
         [
+            "add_add_silu_addmm",
             "addmm",
             "addmm_dtype",
             "addmm_dtype_out",
             "addmm_out",
+            "addmm_silu_addmm",
             "baddbmm",
             "baddbmm_out",
             "bmm",
+            "gather_gather_add_silu_addmm",
             "gelu",
             "mm",
+            "silu_addmm",
             "tanh",
         ]
     )
-
-__all__.extend(fn.__name__ for _, fn in EXTRA_OP_CONFIG)

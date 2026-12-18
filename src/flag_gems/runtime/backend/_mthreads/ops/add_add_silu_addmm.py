@@ -20,8 +20,8 @@ import triton.language as tl
 from flag_gems.ops.add import add
 from flag_gems.utils import libentry
 
-from ..ops.addmm import _project_tf32
-from ..ops.gemm_common import round_tf32_rne
+from .addmm import _project_tf32
+from .gemm_common import round_tf32_rne
 from .silu_addmm import _activate, _eligible, silu_addmm
 
 logger = logging.getLogger(__name__)

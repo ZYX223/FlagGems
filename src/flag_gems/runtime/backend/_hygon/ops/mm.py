@@ -317,9 +317,7 @@ def _launch_mm(a, b, precision, *, pre_rounded=False, out=None):
     block = 128 if pre_rounded else 64
     tiles = triton.cdiv(m, block) * triton.cdiv(n, block)
     with torch_device_fn.device(a.device):
-        if pre_rounded:
-            a, b = _preround_dense(a), _preround_dense(b)
-        elif not split:
+        if not pre_rounded and not split:
             if a.stride(0) > 1 and a.stride(1) > 1:
                 a = a.contiguous()
             if b.stride(0) > 1 and b.stride(1) > 1:
@@ -402,7 +400,10 @@ def mm(a, b):
     assert a.shape[1] == b.shape[0], "incompatible dimensions"
     precision = _precision(a, b)
     if _preround_eligible(a, b, precision):
-        return _launch_mm(a, b, precision, pre_rounded=True)
+        with torch_device_fn.device(a.device):
+            return _launch_mm(
+                _preround_dense(a), _preround_dense(b), precision, pre_rounded=True
+            )
     return _preround_parent_mm(a, b)
 
 

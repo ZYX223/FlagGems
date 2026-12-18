@@ -50,3 +50,26 @@ def test_hygon_silu_rne():
     result = flag_gems.silu_rne(x)
     assert torch.equal(result.cpu().view(torch.int32), _rne_bits(result))
     torch.testing.assert_close(result, expected, rtol=5e-4, atol=1e-7)
+
+
+@pytest.mark.silu
+def test_silu_projection_reuses_rounded_inputs(monkeypatch):
+    from triton.compiler.compiler import make_backend
+    from triton.runtime import driver
+
+    backend = make_backend(driver.active.get_current_target())
+    if "tf32" not in backend.parse_options({}).allowed_dot_input_precisions:
+        pytest.skip("requires XF32 lowering")
+    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", True)
+    x = torch.randn(16384, 512, device=flag_gems.device)
+    w = torch.randn(512, 512, device=x.device)
+    b = torch.randn(512, device=x.device)
+    grad = torch.randn_like(x)
+    y, rx, rw = flag_gems.silu_addmm_rne_forward(x, w, b)
+    dx, dw, db = flag_gems.silu_addmm_rne_backward(grad, x, rx, rw)
+    ref = flag_gems.silu_rne(x)
+    da = flag_gems.mm(grad, w)
+    torch.testing.assert_close(y, flag_gems.addmm(b, ref, w.T), rtol=0, atol=0)
+    torch.testing.assert_close(dx, torch.ops.aten.silu_backward(da, x), rtol=0, atol=0)
+    torch.testing.assert_close(dw, flag_gems.mm(grad.T, ref), rtol=0, atol=0)
+    torch.testing.assert_close(db, grad.sum(0), rtol=0, atol=0)

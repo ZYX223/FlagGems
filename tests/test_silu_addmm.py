@@ -56,7 +56,7 @@ def test_silu_projections(ops):
 @pytest.mark.skipif(flag_gems.vendor_name != "mthreads", reason="MUSA descriptors")
 @torch.no_grad()
 def test_mthreads_tf32_fused_projections(monkeypatch):
-    if not flag_gems.silu_addmm.__module__.endswith("_mthreads.fused.silu_addmm"):
+    if not flag_gems.silu_addmm.__module__.endswith("_mthreads.ops.silu_addmm"):
         pytest.skip("requires MUSA descriptors")
     monkeypatch.setattr(torch.backends.mudnn, "allow_tf32", True)
     monkeypatch.setattr(torch.backends.musa.matmul, "allow_tf32", True)

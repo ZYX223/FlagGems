@@ -31,7 +31,7 @@ def test_gather_gather_add(width, itype):
     expected = (x + src.index_select(1, send)) + dst.index_select(1, recv)
     actual = flag_gems.gather_gather_add(x, src, send, dst, recv)
     torch.testing.assert_close(actual, expected)
-    grad = torch.randn_like(actual)
+    grad = torch.randn(1, width, 5, device=x.device).transpose(1, 2)
     grads = torch.autograd.grad(actual, (x, src, dst), grad)
     refs = torch.autograd.grad(expected, (x, src, dst), grad)
     for value, ref in zip(grads, refs):
@@ -39,7 +39,9 @@ def test_gather_gather_add(width, itype):
 
 
 @pytest.mark.gather_gather_add
-@pytest.mark.skipif(flag_gems.vendor_name != "ascend", reason="Ascend index validation")
+@pytest.mark.skipif(
+    flag_gems.device not in ("npu", "musa", "cuda"), reason="fused index validation"
+)
 def test_gather_gather_add_rechecks_bounds_after_mutation():
     x = torch.ones(1, 3, 512, device=flag_gems.device)
     index = torch.arange(3, device=x.device)

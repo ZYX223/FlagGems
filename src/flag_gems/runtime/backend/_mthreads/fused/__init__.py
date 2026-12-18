@@ -12,8 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from torch_musa import current_device, get_device_capability
-
 from .cross_entropy_loss import cross_entropy_loss
 from .matmul_bias_activation import matmul_bias_activation
 from .matmuladd import matmuladd
@@ -25,16 +23,3 @@ __all__ = [
     "sparse_attn_triton",
     "matmuladd",
 ]
-
-if get_device_capability(current_device())[0] >= 3:
-    from .add_add_silu_addmm import add_add_silu_addmm
-    from .addmm_silu_addmm import addmm_silu_addmm
-    from .gather_gather_add_silu_addmm import gather_gather_add_silu_addmm
-    from .silu_addmm import silu_addmm
-
-    __all__ += [
-        "add_add_silu_addmm",
-        "silu_addmm",
-        "addmm_silu_addmm",
-        "gather_gather_add_silu_addmm",
-    ]

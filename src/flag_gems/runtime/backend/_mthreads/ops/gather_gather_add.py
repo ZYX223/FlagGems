@@ -12,14 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import logging
 
-from ..ops.addmm.addmm import _addmm_impl
+from flag_gems.fused.gather_gather_add import _gather_gather_add
 
-logger = logging.getLogger(__name__)
+from .grouped_index_accumulate import index_bounds
 
 
-def addmm_silu(bias, mat1, mat2, *, beta=1, alpha=1):
-    """Apply SiLU to the biased product before writing the output tile."""
-    logger.debug("GEMS_HYGON ADDMM_SILU")
-    return _addmm_impl(bias, mat1, mat2, None, beta, alpha, fuse_silu=True)
+def gather_gather_add(x, src, send, dst, recv):
+    """Share the index validation cache with MUSA grouped accumulation."""
+    return _gather_gather_add(x, src, send, dst, recv, index_bounds)

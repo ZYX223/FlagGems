@@ -344,5 +344,3 @@ __all__ = [
     "zeros",
     "zeros_like",
 ]
-
-EXTRA_OP_CONFIG = (("new_zeros", new_zeros),)

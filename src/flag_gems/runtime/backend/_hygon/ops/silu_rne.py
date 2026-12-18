@@ -22,7 +22,9 @@ from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import libentry
 from flag_gems.utils.matmul_precision import round_tf32_rne
 
-from ..ops.addmm.kernels import _canonicalize_prerounded_tf32
+from .addmm import addmm_rne
+from .addmm.kernels import _canonicalize_prerounded_tf32
+from .mm import _launch_mm, _preround_dense
 
 logger = logging.getLogger(__name__)
 
@@ -48,3 +50,21 @@ def silu_rne(x):
                 x, out, x.numel(), BLOCK=1024, num_warps=4
             )
     return out
+
+
+def silu_addmm_rne_forward(x, weight, bias):
+    """Return the projection and its two canonical XF32 operands for backward."""
+    with torch_device_fn.device(x.device):
+        rx = silu_rne(x)
+        rw = _preround_dense(weight)
+        return addmm_rne(bias, rx, rw.T, b_rne=True), rx, rw
+
+
+def silu_addmm_rne_backward(grad, x, rx, rw):
+    """Reuse the forward operands, with a separate rounded gradient per product."""
+    g = grad.contiguous().view(-1, rw.size(0))
+    with torch_device_fn.device(g.device):
+        da = _launch_mm(_preround_dense(g), rw, "tf32", pre_rounded=True)
+        dw = _launch_mm(_preround_dense(g).T, rx, "tf32", pre_rounded=True)
+        dx = torch.ops.aten.silu_backward.default(da.view_as(x), x)
+        return dx, dw, g.sum(0)

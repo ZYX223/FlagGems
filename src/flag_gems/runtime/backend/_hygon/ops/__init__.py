@@ -25,7 +25,15 @@ from flag_gems.ops._foreach_unary import _foreach_sqrt
 # Hygon internal implementation for attention
 from ._scaled_dot_product_flash_attention import _scaled_dot_product_flash_attention
 from .adaptive_max_pool3d_backward import adaptive_max_pool3d_backward
-from .addmm import addmm, addmm_dtype, addmm_dtype_out, addmm_out
+from .addmm import (
+    addmm,
+    addmm_dtype,
+    addmm_dtype_out,
+    addmm_out,
+    addmm_rne,
+    can_addmm_rne,
+)
+from .addmm_silu import addmm_silu
 from .addr import addr
 from .any import any, any_dim, any_dims
 from .attention import (
@@ -39,6 +47,7 @@ from .attention import (
 from .avg_pool3d_backward import avg_pool3d_backward
 from .broadcast_tensors import broadcast_tensors
 from .broadcast_to import broadcast_to
+from .cat_rne import can_cat_rne, cat_rne
 from .conj_physical import conj_physical
 from .cudnn_convolution import cudnn_convolution
 from .diff import diff
@@ -65,6 +74,7 @@ from .fill import (
     fill_tensor_,
     fill_tensor_out,
 )
+from .gather_gather_add_silu import gather_gather_add_silu
 from .gelu import gelu, gelu_, gelu_backward
 from .hadamard_transform import hadamard_transform
 from .index_add import index_add, index_add_
@@ -117,6 +127,7 @@ from .searchsorted import (
     searchsorted_scalar_out,
 )
 from .silu import silu, silu_, silu_backward
+from .silu_rne import silu_addmm_rne_backward, silu_addmm_rne_forward, silu_rne
 from .softplus_backward import softplus_backward
 from .sort import sort, sort_stable
 from .special_chebyshev_polynomial_v import special_chebyshev_polynomial_v
@@ -139,17 +150,14 @@ from .weight_norm import (
     weight_norm_interface_backward,
 )
 
-EXTRA_OP_CONFIG = (
-    ("_foreach_add_.Scalar", _foreach_add__Scalar),
-    ("_foreach_addcdiv_.ScalarList", _foreach_addcdiv__ScalarList),
-    ("_foreach_addcmul_.Scalar", _foreach_addcmul__Scalar),
-    ("_foreach_div_.ScalarList", _foreach_div__ScalarList),
-    ("_foreach_lerp_.Scalar", _foreach_lerp__Scalar),
-    ("_foreach_mul_.Scalar", _foreach_mul__Scalar),
-    ("_foreach_sqrt", _foreach_sqrt),
-)
-
 __all__ = [
+    "_foreach_add__Scalar",
+    "_foreach_addcdiv__ScalarList",
+    "_foreach_addcmul__Scalar",
+    "_foreach_div__ScalarList",
+    "_foreach_lerp__Scalar",
+    "_foreach_mul__Scalar",
+    "_foreach_sqrt",
     "_scaled_dot_product_flash_attention",
     "_unique2",
     "adaptive_max_pool3d_backward",
@@ -157,6 +165,8 @@ __all__ = [
     "addmm_dtype",
     "addmm_dtype_out",
     "addmm_out",
+    "addmm_rne",
+    "addmm_silu",
     "addr",
     "any",
     "any_dim",
@@ -164,6 +174,9 @@ __all__ = [
     "avg_pool3d_backward",
     "broadcast_tensors",
     "broadcast_to",
+    "can_addmm_rne",
+    "can_cat_rne",
+    "cat_rne",
     "conj_physical",
     "cudnn_convolution",
     "diff",
@@ -181,6 +194,7 @@ __all__ = [
     "flash_attn_varlen_func",
     "floor_divide",
     "floor_divide_",
+    "gather_gather_add_silu",
     "gelu",
     "gelu_",
     "gelu_backward",
@@ -242,6 +256,9 @@ __all__ = [
     "silu",
     "silu_",
     "silu_backward",
+    "silu_addmm_rne_backward",
+    "silu_addmm_rne_forward",
+    "silu_rne",
     "softplus_backward",
     "sort",
     "sort_stable",
@@ -267,5 +284,3 @@ __all__ = [
     "weight_norm_interface",
     "weight_norm_interface_backward",
 ]
-
-__all__.extend(fn.__name__ for _, fn in EXTRA_OP_CONFIG)

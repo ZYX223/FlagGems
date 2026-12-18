@@ -20,10 +20,10 @@ import triton.language as tl
 
 from flag_gems.runtime import torch_device_fn
 
-from ..ops.addmm import _project_tf32
-from ..ops.gemm_common import round_tf32_rne
-from ..ops.index_add import _assert_index_in_bounds, _trusted_index_entry
 from .add_add_silu_addmm import add_add_silu_addmm
+from .addmm import _project_tf32
+from .gemm_common import round_tf32_rne
+from .index_add import _assert_index_in_bounds, _trusted_index_entry
 from .silu_addmm import _eligible
 
 logger = logging.getLogger(__name__)
