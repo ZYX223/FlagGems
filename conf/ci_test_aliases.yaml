@@ -52,6 +52,9 @@ searchsorted_scalar: test_searchsorted
 # Operators tested in combined files or with different naming
 batch_norm_backward: test_batch_norm
 batch_norm_impl_index: test_batch_norm
+add_add_silu_addmm: test_silu_addmm
+addmm_silu_addmm: test_silu_addmm
+gather_gather_add_silu_addmm: test_silu_addmm
 foreach_add_scalar_: test_foreach_optimizer
 foreach_addcdiv_scalar_list_: test_foreach_optimizer
 foreach_addcmul_scalar_: test_foreach_optimizer

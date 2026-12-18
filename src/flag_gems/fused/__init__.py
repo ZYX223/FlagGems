@@ -14,7 +14,9 @@
 
 from flag_gems.fused.act_quant import act_quant_triton
 from flag_gems.fused.add_add_silu import add_add_silu
+from flag_gems.fused.add_add_silu_addmm import add_add_silu_addmm
 from flag_gems.fused.add_rms_norm import add_rms_norm
+from flag_gems.fused.addmm_silu_addmm import addmm_silu_addmm
 from flag_gems.fused.apply_repetition_penalties import apply_repetition_penalties
 from flag_gems.fused.beam_search_score import beam_search_score, beam_search_score_
 from flag_gems.fused.bf16_paged_mqa_logits import bf16_paged_mqa_logits
@@ -67,6 +69,7 @@ from flag_gems.fused.fused_moe import (
     invoke_fused_moe_triton_kernel,
     outplace_fused_experts,
 )
+from flag_gems.fused.gather_gather_add_silu_addmm import gather_gather_add_silu_addmm
 from flag_gems.fused.geglu import dgeglu, geglu
 from flag_gems.fused.gelu_and_mul import gelu_and_mul
 from flag_gems.fused.grouped_topk import grouped_topk
@@ -98,6 +101,7 @@ from flag_gems.fused.reshape_and_cache_flash import reshape_and_cache_flash
 from flag_gems.fused.rotary_embedding import apply_rotary_pos_emb
 from flag_gems.fused.rwkv_ka_fusion import rwkv_ka_fusion
 from flag_gems.fused.rwkv_mm_sparsity import rwkv_mm_sparsity
+from flag_gems.fused.silu_addmm import silu_addmm
 from flag_gems.fused.silu_and_mul import silu_and_mul, silu_and_mul_out
 from flag_gems.fused.silu_and_mul_with_clamp import (
     silu_and_mul_with_clamp,
@@ -118,7 +122,9 @@ from flag_gems.fused.weight_norm import weight_norm
 
 __all__ = [
     "add_add_silu",
+    "add_add_silu_addmm",
     "add_rms_norm",
+    "addmm_silu_addmm",
     "act_quant_triton",
     "apply_repetition_penalties",
     "apply_rotary_pos_emb",
@@ -148,6 +154,7 @@ __all__ = [
     "fp8_fp4_mqa_logits",
     "fp8_fp4_paged_mqa_logits",
     "fused_add_rms_norm",
+    "gather_gather_add_silu_addmm",
     "fused_deepseek_v4_qnorm_rope_kv_rope_insert",
     "fused_deepseek_v4_qnorm_rope_kv_rope_quant_insert",
     "fused_experts_impl",
@@ -184,6 +191,7 @@ __all__ = [
     "rwkv_ka_fusion",
     "rwkv_mm_sparsity",
     "silu_and_mul",
+    "silu_addmm",
     "silu_and_mul_out",
     "silu_and_mul_with_clamp",
     "silu_and_mul_with_clamp_out",

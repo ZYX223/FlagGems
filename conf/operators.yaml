@@ -347,6 +347,16 @@ ops:
   - NeuralNetwork
   stages:
   - alpha: '5.5'
+- id: add_add_silu_addmm
+  description: Add two residuals in order before SiLU and a biased projection.
+  for:
+  - None
+  labels:
+  - fused
+  kind:
+  - NeuralNetwork
+  stages:
+  - alpha: '5.5'
 - id: add_relu
   description: Triton kernel implementation for _add_relu.
   for:
@@ -588,6 +598,16 @@ ops:
   - BLAS
   stages:
   - stable: '4.0'
+- id: addmm_silu_addmm
+  description: Apply SiLU between two biased projections.
+  for:
+  - None
+  labels:
+  - fused
+  kind:
+  - NeuralNetwork
+  stages:
+  - alpha: '5.5'
 - id: addmv
   description: 'Performs a matrix-vector product of the matrix `mat` and the vector
     `vec`.
@@ -5881,6 +5901,16 @@ ops:
   - alpha: '5.4'
 - id: gather_gather_add_silu
   description: Gather two projections, add them in order to the input and apply SiLU.
+  for:
+  - None
+  labels:
+  - fused
+  kind:
+  - NeuralNetwork
+  stages:
+  - alpha: '5.5'
+- id: gather_gather_add_silu_addmm
+  description: Gather two sets of rows before residual addition, SiLU and a biased projection.
   for:
   - None
   labels:
@@ -12673,6 +12703,16 @@ ops:
   - NeuralNetwork
   stages:
   - stable: '2.2'
+- id: silu_addmm
+  description: Apply SiLU to the left operand before a biased projection.
+  for:
+  - None
+  labels:
+  - fused
+  kind:
+  - NeuralNetwork
+  stages:
+  - alpha: '5.5'
 - id: silu_and_mul
   description: A custom operator in vLLM as activation function for SwiGLU.
   for:

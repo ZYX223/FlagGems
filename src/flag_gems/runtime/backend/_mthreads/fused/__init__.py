@@ -27,12 +27,10 @@ __all__ = [
 ]
 
 if get_device_capability(current_device())[0] >= 3:
-    from .packed_mlp import (
-        add_add_silu_addmm,
-        addmm_silu_addmm,
-        gather_gather_add_silu_addmm,
-        silu_addmm,
-    )
+    from .add_add_silu_addmm import add_add_silu_addmm
+    from .addmm_silu_addmm import addmm_silu_addmm
+    from .gather_gather_add_silu_addmm import gather_gather_add_silu_addmm
+    from .silu_addmm import silu_addmm
 
     __all__ += [
         "add_add_silu_addmm",

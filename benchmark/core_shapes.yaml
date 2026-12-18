@@ -981,3 +981,10 @@ gather_gather_add_silu:
     - [1, 524288, 40962, 1038240, 512]
     - [1, 493280, 40962, 1038240, 512]
   shape_desc: "Batch, edges, sender rows, receiver rows, features"
+
+SiluProjectionBenchmark:
+  shapes:
+    - [4096, 512]
+    - [131072, 512]
+    - [327660, 512]
+  shape_desc: "Rows and hidden width"

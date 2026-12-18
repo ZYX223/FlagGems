@@ -587,29 +587,19 @@ def test_mthreads_tf32_addmm_strided_rhs(monkeypatch, k):
 
 
 @pytest.mark.addmm
-@pytest.mark.skipif(flag_gems.vendor_name != "mthreads", reason="MUSA descriptors")
-@torch.no_grad()
-def test_mthreads_tf32_fused_projections(monkeypatch):
-    if not hasattr(flag_gems, "addmm_silu_addmm"):
+@pytest.mark.skipif(flag_gems.vendor_name != "mthreads", reason="MUSA TF32 cache")
+def test_mthreads_tf32_rhs_cache():
+    backend = importlib.import_module(flag_gems.addmm.__module__)
+    if not hasattr(backend, "_TF32_RHS_CACHE"):
         pytest.skip("requires MUSA descriptors")
-    monkeypatch.setattr(torch.backends.mudnn, "allow_tf32", True)
-    monkeypatch.setattr(torch.backends.musa.matmul, "allow_tf32", True)
-    m = 4097
-    bias = torch.zeros(512, device=flag_gems.device)
-    x = torch.randint(-2, 3, (m, 4), device=bias.device).float()
-    x[0].fill_(131072)
-    w = torch.ones((512, 4), device=bias.device)
-    rhs = torch.eye(512, device=bias.device)
-    hidden = torch.addmm(bias, x, w.T)
-    expected = flag_gems.silu_addmm(hidden, bias, rhs)
-    assert torch.isfinite(expected).all()
-    actual = flag_gems.addmm_silu_addmm(bias, x, w.T, bias, rhs)
-    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-    nodes = torch.randn(11, 512, device=bias.device)
-    i = torch.arange(m, device=bias.device) % 11
-    j = (i + 1).int() % 11
-    actual = flag_gems.gather_gather_add_silu_addmm(
-        hidden, nodes, i, nodes, j, bias, rhs
-    )
-    expected = flag_gems.add_add_silu_addmm(hidden, nodes[i], nodes[j], bias, rhs)
-    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    weight = torch.ones(32, 64, device=flag_gems.device)
+    cache = backend._TF32_RHS_CACHE
+    with torch.inference_mode():
+        first = cache.get(weight[:, :32])
+        assert cache.get(weight[:, :32]) is first
+        assert cache.get(weight[:, 32:]) is not first
+        weight.add_(1)
+        refreshed = cache.get(weight[:, :32])
+        assert refreshed is not first
+        torch.testing.assert_close(refreshed, weight[:, :32], atol=0, rtol=0)
+    assert cache.get(weight[:, :32]) is not refreshed
