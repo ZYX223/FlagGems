@@ -13,7 +13,9 @@
 # limitations under the License.
 
 from .adaptive_max_pool3d import adaptive_max_pool3d
-from .addmm import addmm, addmm_dtype, addmm_dtype_out, addmm_out
+from .add_add_silu import add_add_silu
+from .addmm import addmm, addmm_dtype, addmm_dtype_out, addmm_grouped, addmm_out
+from .addmm_silu import addmm_silu
 from .all import all, all_dim, all_dims
 from .amax import amax
 from .angle import angle
@@ -33,6 +35,7 @@ from .baddbmm import baddbmm
 from .bmm import bmm
 from .cat import cat, cat_out
 from .cholesky_solve import cholesky_solve, cholesky_solve_out
+from .clone import clone
 from .concat import concat
 from .count_nonzero import count_nonzero
 from .cummax import cummax
@@ -151,10 +154,13 @@ __all__ = [
     "_unique2",
     "_upsample_bicubic2d_aa",
     "adaptive_max_pool3d",
+    "add_add_silu",
     "addmm",
     "addmm_dtype",
     "addmm_dtype_out",
+    "addmm_grouped",
     "addmm_out",
+    "addmm_silu",
     "all",
     "all_dim",
     "all_dims",
@@ -173,6 +179,7 @@ __all__ = [
     "cat_out",
     "cholesky_solve",
     "cholesky_solve_out",
+    "clone",
     "concat",
     "count_nonzero",
     "cummax",

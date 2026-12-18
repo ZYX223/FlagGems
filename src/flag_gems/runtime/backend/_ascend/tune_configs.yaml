@@ -937,3 +937,36 @@ index_adjacent_ascend:
     BLOCK_S: 8192
     LAYOUT: 1
     SUFFIX_TILES_PER_PROGRAM: 32
+
+# On 910C the 64x64x64 HF32 schedule can conflict on L0C during tuning.
+addmm_grouped:
+- META:
+    BLOCK_M: 16
+    BLOCK_N: 32
+    BLOCK_K: 32
+    GROUP_M: 8
+    SPLIT_K: 1
+- META:
+    BLOCK_M: 64
+    BLOCK_N: 128
+    BLOCK_K: 64
+    GROUP_M: 8
+    SPLIT_K: 1
+- META:
+    BLOCK_M: 128
+    BLOCK_N: 128
+    BLOCK_K: 128
+    GROUP_M: 8
+    SPLIT_K: 1
+- META:
+    BLOCK_M: 256
+    BLOCK_N: 128
+    BLOCK_K: 128
+    GROUP_M: 8
+    SPLIT_K: 1
+- META:
+    BLOCK_M: 128
+    BLOCK_N: 256
+    BLOCK_K: 128
+    GROUP_M: 8
+    SPLIT_K: 1
