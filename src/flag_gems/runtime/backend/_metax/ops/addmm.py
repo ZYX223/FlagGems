@@ -344,7 +344,7 @@ def _fallback_addmm(bias, mat1, mat2, out, beta, alpha):
     return out
 
 
-def _addmm_impl(bias, mat1, mat2, out, beta, alpha):
+def _addmm_impl(bias, mat1, mat2, out, beta, alpha, *, a_rne=None):
     assert mat1.shape[1] == mat2.shape[0], "Incompatible dimensions"
     assert broadcastable_to(
         bias.shape, (mat1.shape[0], mat2.shape[1])
@@ -381,7 +381,7 @@ def _addmm_impl(bias, mat1, mat2, out, beta, alpha):
 
     if inputs_rne:
         # Stage each logical input once and fuse the original layout materialization.
-        mat1 = _round_matrix_rne(mat1)
+        mat1 = _round_matrix_rne(mat1) if a_rne is None else a_rne
         mat2 = _round_matrix_rne(mat2)
     else:
         # Preserve the original non-TF32 materialization and dot path.

@@ -86,6 +86,8 @@ def mm_kernel_general(
     GROUP_M: tl.constexpr,
     IS_FP64: tl.constexpr = False,
     FLOAT32_PRECISION: tl.constexpr = "ieee",
+    A_RNE: tl.constexpr = False,
+    B_RNE: tl.constexpr = False,
 ):
     # matrix multiplication
     pid = ext.program_id(0)
@@ -121,7 +123,12 @@ def mm_kernel_general(
             acc += matmul_dot(a, b, input_precision=FLOAT32_PRECISION)
         else:
             acc += matmul_dot(
-                a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION
+                a,
+                b,
+                out_dtype=tl.float32,
+                input_precision=FLOAT32_PRECISION,
+                A_RNE=A_RNE,
+                B_RNE=B_RNE,
             )
 
     # loop peeling
@@ -143,7 +150,14 @@ def mm_kernel_general(
     if IS_FP64:
         acc += matmul_dot(a, b, input_precision=FLOAT32_PRECISION)
     else:
-        acc += matmul_dot(a, b, out_dtype=tl.float32, input_precision=FLOAT32_PRECISION)
+        acc += matmul_dot(
+            a,
+            b,
+            out_dtype=tl.float32,
+            input_precision=FLOAT32_PRECISION,
+            A_RNE=A_RNE,
+            B_RNE=B_RNE,
+        )
 
     acc = acc.to(C.dtype.element_ty)
     # rematerialize rm and rn to save registers

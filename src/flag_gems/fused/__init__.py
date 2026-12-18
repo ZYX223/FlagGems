@@ -22,6 +22,7 @@ from flag_gems.fused.apply_repetition_penalties import apply_repetition_penaltie
 from flag_gems.fused.beam_search_score import beam_search_score, beam_search_score_
 from flag_gems.fused.bf16_paged_mqa_logits import bf16_paged_mqa_logits
 from flag_gems.fused.bincount import bincount
+from flag_gems.fused.cat_rne_pair import cat_rne_pair
 from flag_gems.fused.chunk_gated_delta_rule import chunk_gated_delta_rule
 from flag_gems.fused.concat_and_cache_mla import concat_and_cache_mla
 from flag_gems.fused.cp_gather_indexer_k_quant_cache import (
@@ -109,6 +110,7 @@ from flag_gems.fused.silu_and_mul_with_clamp import (
     silu_and_mul_with_clamp,
     silu_and_mul_with_clamp_out,
 )
+from flag_gems.fused.silu_rne_pair import silu_rne_pair
 from flag_gems.fused.skip_layernorm import skip_layer_norm
 from flag_gems.fused.sparse_attention import sparse_attn_triton
 from flag_gems.fused.stage_deepseek_v4_mega_moe_inputs import (
@@ -136,6 +138,7 @@ __all__ = [
     "bf16_paged_mqa_logits",
     "bincount",
     "bucket_sort_topk",
+    "cat_rne_pair",
     "chunk_gated_delta_rule",
     "chunk_gated_delta_rule_fwd",
     "combine_topk_swa_indices",
@@ -200,6 +203,7 @@ __all__ = [
     "silu_and_mul_with_clamp",
     "silu_and_mul_with_clamp_out",
     "sinkhorn_forward",
+    "silu_rne_pair",
     "skip_layer_norm",
     "sparse_attn_triton",
     "stage_deepseek_v4_mega_moe_inputs",

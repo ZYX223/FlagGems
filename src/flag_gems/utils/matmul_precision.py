@@ -79,6 +79,8 @@ def matmul_dot(
     acc=None,
     input_precision: tl.constexpr = "ieee",
     out_dtype: tl.constexpr = tl.float32,
+    A_RNE: tl.constexpr = False,
+    B_RNE: tl.constexpr = False,
 ):
     # Nested static branches also work with vendor Triton versions whose
     # frontend cannot combine dtype-comparison booleans with Python ``and``.
@@ -86,8 +88,10 @@ def matmul_dot(
         if b.dtype == tl.float32:
             if input_precision == "tf32":
                 # Some Triton backends truncate rather than round dot operands.
-                a = round_tf32_rne(a)
-                b = round_tf32_rne(b)
+                if not A_RNE:
+                    a = round_tf32_rne(a)
+                if not B_RNE:
+                    b = round_tf32_rne(b)
     # Older vendor frontends pass a JIT default None as constexpr[None], while
     # their dot semantic expects Python None; omitting acc preserves its default.
     if acc is None:

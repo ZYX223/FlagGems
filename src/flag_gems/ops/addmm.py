@@ -34,11 +34,15 @@ def _accumulate_dot(
     b,
     IS_FP64: tl.constexpr,
     FLOAT32_PRECISION: tl.constexpr = "ieee",
+    A_RNE: tl.constexpr = False,
+    B_RNE: tl.constexpr = False,
 ):
     if IS_FP64:
         a = a.to(tl.float32)
         b = b.to(tl.float32)
-    return accumulator + matmul_dot(a, b, input_precision=FLOAT32_PRECISION)
+    return accumulator + matmul_dot(
+        a, b, input_precision=FLOAT32_PRECISION, A_RNE=A_RNE, B_RNE=B_RNE
+    )
 
 
 @libentry()
@@ -77,6 +81,8 @@ def addmm_kernel(
     HAS_K: tl.constexpr,
     IS_FP64: tl.constexpr = False,
     FLOAT32_PRECISION: tl.constexpr = "ieee",
+    A_RNE: tl.constexpr = False,
+    B_RNE: tl.constexpr = False,
 ):
     pid_m = ext.program_id(0)
     pid_n = ext.program_id(1)
@@ -109,6 +115,8 @@ def addmm_kernel(
                 b,
                 IS_FP64,
                 FLOAT32_PRECISION=FLOAT32_PRECISION,
+                A_RNE=A_RNE,
+                B_RNE=B_RNE,
             )
             a_ptrs += BLOCK_SIZE_K * stride_ak
             b_ptrs += BLOCK_SIZE_K * stride_bk

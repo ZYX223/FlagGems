@@ -15,6 +15,7 @@
 import logging
 
 import torch
+import triton
 
 from flag_gems import runtime
 from flag_gems.ops.addmm import (
@@ -23,6 +24,7 @@ from flag_gems.ops.addmm import (
     _empty_output,
     addmm_kernel,
 )
+from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import libentry, libtuner
 
 logger = logging.getLogger(__name__)
@@ -37,6 +39,47 @@ _pipeline_stage2_kernel = libentry()(
         rep=10,
     )(addmm_kernel.jit_function)
 )
+
+
+_addmm_rne_kernel = libentry()(addmm_kernel.jit_function)
+
+
+def addmm_rne(bias, a, b, *, b_rne):
+    """Vector bias, rounded FP32 left operand and column-major right operand."""
+    m, k = a.shape
+    n = b.size(1)
+    out = a.new_empty((m, n))
+    grid = (triton.cdiv(m, 128), triton.cdiv(n, 128))
+    with torch_device_fn.device(a.device):
+        _addmm_rne_kernel[grid](
+            a,
+            b,
+            bias,
+            out,
+            1,
+            1,
+            m,
+            n,
+            k,
+            *a.stride(),
+            *b.stride(),
+            0,
+            1,
+            *out.stride(),
+            BLOCK_SIZE_M=128,
+            BLOCK_SIZE_N=128,
+            BLOCK_SIZE_K=32,
+            BIAS_IS_VECTOR=True,
+            BIAS_IS_SCALAR=False,
+            HAS_K=True,
+            IS_FP64=False,
+            FLOAT32_PRECISION="tf32",
+            A_RNE=True,
+            B_RNE=b_rne,
+            num_warps=4,
+            num_stages=2,
+        )
+    return out
 
 
 def _select_kernel(a, b, out, precision):

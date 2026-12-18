@@ -1228,7 +1228,7 @@ def general_mm(a, b, c, M, N, K):
     return c
 
 
-def general_mm_nn(a, b, c, M, N, K):
+def general_mm_nn(a, b, c, M, N, K, *, a_rne=None):
     grid = lambda META: (
         triton.cdiv(M, META["BLOCK_M"]) * triton.cdiv(N, META["BLOCK_N"]),
     )
@@ -1241,7 +1241,7 @@ def general_mm_nn(a, b, c, M, N, K):
         and N >= 128
         and K >= 128
     ):
-        a = _round_matrix_rne(a)
+        a = _round_matrix_rne(a) if a_rne is None else a_rne
         b = _round_matrix_rne(b)
         kernel = mm_kernel_nn_prequant
     with torch_device_fn.device(a.device):
@@ -1457,8 +1457,8 @@ def _splitk_stage2_eligible(a, b):
     )
 
 
-def _splitk_stage2_mm(a, b):
-    a = _round_matrix_rne(a.t()).t()
+def _splitk_stage2_mm(a, b, *, a_rne=None):
+    a = _round_matrix_rne(a.t()).t() if a_rne is None else a_rne
     b = _round_matrix_rne(b)
     M, K = a.shape
     N = b.shape[1]
@@ -1469,19 +1469,13 @@ def _splitk_stage2_mm(a, b):
 
 
 def mm(a, b):
+    return _mm_impl(a, b)
+
+
+def _mm_impl(a, b, *, a_rne=None):
     logger.debug("GEMS_METAX MM")
     if _splitk_stage2_eligible(a, b):
-        if (
-            a.shape[0] == 512
-            and b.shape[1] in (512, 1536)
-            and a.shape[1] in (131072, 327660)
-            and a.t().is_contiguous()
-            and b.is_contiguous()
-        ):
-            # Only the functional overload is registered for these native updates.
-            out = torch.empty((a.shape[0], b.shape[1]), device=a.device, dtype=a.dtype)
-            return torch.ops.aten.mm.out(a, b, out=out)
-        return _splitk_stage2_mm(a, b)
+        return _splitk_stage2_mm(a, b, a_rne=a_rne)
     device = a.device
     # handle non-contiguous inputs if necessary
     if a.stride(0) > 1 and a.stride(1) > 1:
@@ -1522,7 +1516,7 @@ def mm(a, b):
         split_k = _generic_two_step_split_k(M, N, K)
         return splitk_mm_two_step(a, b, c, M, N, K, split_k)
     if nn_mm_scenario(a, b, c, M, N, K):
-        return general_mm_nn(a, b, c, M, N, K)
+        return general_mm_nn(a, b, c, M, N, K, a_rne=a_rne)
     if nt_scenario:
         return general_mm_nt(a, b, c, M, N, K)
     return general_mm(a, b, c, M, N, K)
