@@ -488,13 +488,15 @@ def test_addmm_dtype_out_beta_zero_ignores_bias():
 @pytest.mark.skipif(flag_gems.vendor_name != "ascend", reason="Ascend HF32 schedules")
 @pytest.mark.parametrize("k", [4, 512])
 def test_ascend_addmm_grouped(monkeypatch, k):
+    from flag_gems.runtime.backend._ascend.ops.addmm import addmm_grouped
+
     monkeypatch.setattr(torch.npu.matmul, "allow_hf32", True)
     # Binary inputs keep the reference exact for both short K and HF32 Cube tiles.
     x = torch.randint(-2, 3, (4096, k), device=flag_gems.device).float() / 16
     w = torch.randint(-2, 3, (512, k), device=flag_gems.device).float().t() / 16
     bias = torch.ones(512, device=flag_gems.device) / 16
     ref = torch.addmm(bias, x, w)
-    for op in (flag_gems.addmm, flag_gems.addmm_grouped):
+    for op in (flag_gems.addmm, addmm_grouped):
         torch.testing.assert_close(op(bias, x, w), ref, atol=0, rtol=0)
     torch.testing.assert_close(
         flag_gems.addmm_silu(bias, x, w),

@@ -18,6 +18,7 @@ import torch
 import triton
 import triton.language as tl
 
+from flag_gems.runtime.backend._ascend.ops._pointwise import eligible, run_pointwise
 from flag_gems.runtime.backend._ascend.utils import CORE_NUM
 from flag_gems.utils import pointwise_dynamic
 from flag_gems.utils.codegen_config_utils import CodeGenConfig
@@ -43,6 +44,9 @@ def silu_forward(x):
 
 def silu(self):
     logger.debug("GEMS_ASCEND SILU FORWARD")
+
+    if self.numel() <= 8388608 and eligible(self):
+        return run_pointwise(self, self, 1)
     if self.is_contiguous():
         return silu_forward(self)
     # Ascend empty_like may not preserve a transposed input's strides. Providing

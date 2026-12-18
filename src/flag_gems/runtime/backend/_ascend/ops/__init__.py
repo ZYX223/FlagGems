@@ -13,8 +13,9 @@
 # limitations under the License.
 
 from .adaptive_max_pool3d import adaptive_max_pool3d
+from .add import add
 from .add_add_silu import add_add_silu
-from .addmm import addmm, addmm_dtype, addmm_dtype_out, addmm_grouped, addmm_out
+from .addmm import addmm, addmm_dtype, addmm_dtype_out, addmm_out
 from .addmm_silu import addmm_silu
 from .all import all, all_dim, all_dims
 from .amax import amax
@@ -100,8 +101,10 @@ from .max import max, max_dim
 from .mean import mean, mean_dim
 from .min import min, min_dim
 from .mm import mm, mm_out
+from .mul import mul
 from .multinomial import multinomial
 from .nansum import nansum, nansum_out
+from .new_zeros import new_zeros
 from .nonzero_static import nonzero_static, nonzero_static_out
 from .ones import ones
 from .ones_like import ones_like
@@ -130,6 +133,8 @@ from .scatter_add_ import scatter_add_
 from .select_backward import select_backward
 from .select_scatter import select_scatter
 from .silu import silu, silu_
+from .silu_backward import silu_backward
+from .slice_backward import slice_backward
 from .slice_scatter import slice_scatter
 from .softmax import softmax, softmax_backward, softmax_backward_out, softmax_out
 from .sort import sort
@@ -137,6 +142,7 @@ from .sparse_sampled_addmm import sparse_sampled_addmm, sparse_sampled_addmm_out
 from .stack import stack
 from .threshold import threshold, threshold_backward
 from .triu import triu
+from .true_divide import true_divide
 from .unique import _unique2
 from .unsafe_index import unsafe_index
 from .upsample_bicubic2d_aa import _upsample_bicubic2d_aa
@@ -154,11 +160,11 @@ __all__ = [
     "_unique2",
     "_upsample_bicubic2d_aa",
     "adaptive_max_pool3d",
+    "add",
     "add_add_silu",
     "addmm",
     "addmm_dtype",
     "addmm_dtype_out",
-    "addmm_grouped",
     "addmm_out",
     "addmm_silu",
     "all",
@@ -270,10 +276,12 @@ __all__ = [
     "min_dim",
     "mm",
     "mm_out",
+    "mul",
     "multinomial",
     "nansum",
     "nansum_out",
     "native_layer_norm",
+    "new_zeros",
     "nonzero_static",
     "nonzero_static_out",
     "normed_cumsum",
@@ -306,6 +314,8 @@ __all__ = [
     "select_scatter",
     "silu",
     "silu_",
+    "silu_backward",
+    "slice_backward",
     "slice_scatter",
     "softmax",
     "softmax_backward",
@@ -321,6 +331,7 @@ __all__ = [
     "unsafe_index",
     "upsample_linear1d_backward",
     "upsample_nearest2d",
+    "true_divide",
     "var_mean",
     "vector_norm",
     "vstack",
@@ -331,3 +342,5 @@ __all__ = [
     "zeros",
     "zeros_like",
 ]
+
+EXTRA_OP_CONFIG = (("new_zeros", new_zeros),)

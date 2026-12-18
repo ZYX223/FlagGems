@@ -16,6 +16,7 @@ from flag_gems.fused.act_quant import act_quant_triton
 from flag_gems.fused.add_add_silu import add_add_silu
 from flag_gems.fused.add_add_silu_addmm import add_add_silu_addmm
 from flag_gems.fused.add_rms_norm import add_rms_norm
+from flag_gems.fused.addmm_silu import addmm_silu
 from flag_gems.fused.addmm_silu_addmm import addmm_silu_addmm
 from flag_gems.fused.apply_repetition_penalties import apply_repetition_penalties
 from flag_gems.fused.beam_search_score import beam_search_score, beam_search_score_
@@ -124,6 +125,7 @@ __all__ = [
     "add_add_silu",
     "add_add_silu_addmm",
     "add_rms_norm",
+    "addmm_silu",
     "addmm_silu_addmm",
     "act_quant_triton",
     "apply_repetition_penalties",

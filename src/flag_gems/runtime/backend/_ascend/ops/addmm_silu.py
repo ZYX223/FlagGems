@@ -14,7 +14,7 @@
 
 import logging
 
-from ._addmm_grouped import launch_grouped
+from .addmm import _launch_grouped
 
 logger = logging.getLogger(__name__)
 
@@ -22,4 +22,4 @@ logger = logging.getLogger(__name__)
 def addmm_silu(bias, mat1, mat2, *, beta=1, alpha=1):
     """Apply SiLU in the AddMM epilogue after rounding to the output dtype."""
     logger.debug("GEMS_ASCEND ADDMM_SILU")
-    return launch_grouped(bias, mat1, mat2, alpha, beta, fuse_silu=True)
+    return _launch_grouped(bias, mat1, mat2, alpha, beta, fuse_silu=True)

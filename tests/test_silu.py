@@ -122,6 +122,15 @@ def test_silu_edge_cases(case, dtype, inplace):
         assert res_out.stride() == original_stride
 
 
+@pytest.mark.silu_backward
+@ASCEND_ONLY
+def test_ascend_silu_backward_large_grid():
+    # A launch with one program per 1024 elements would exceed coreDim.
+    x = torch.randn(131072, 512, dtype=torch.float32, device=flag_gems.device)
+    ref = torch.ops.aten.silu_backward(x, x)
+    torch.testing.assert_close(flag_gems.silu_backward(x, x), ref, atol=1e-5, rtol=1e-5)
+
+
 @pytest.mark.silu
 @pytest.mark.silu_backward
 @ASCEND_ONLY

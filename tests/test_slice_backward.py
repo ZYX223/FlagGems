@@ -139,3 +139,16 @@ def test_slice_backward_oob_start(shape, dtype):
     res_out = flag_gems.slice_backward(grad_output, shape, dim, start, end, step)
 
     utils.gems_assert_equal(res_out, ref_out)
+
+
+@pytest.mark.slice_backward
+@pytest.mark.skipif(flag_gems.vendor_name != "ascend", reason="Ascend slice layouts")
+@pytest.mark.parametrize("start,step", [(0, 1), (2, 2)])
+def test_ascend_slice_backward_layouts(start, step):
+    grad = torch.randn(23, 17, device=flag_gems.device)
+    if step == 2:
+        grad = grad.t()
+    shape = [1, 49, grad.size(1)]
+    args = grad.unsqueeze(0), shape, 1, start, start + step * grad.size(0), step
+    ref = torch.ops.aten.slice_backward(*args)
+    torch.testing.assert_close(flag_gems.slice_backward(*args), ref, rtol=0, atol=0)
