@@ -5899,6 +5899,16 @@ ops:
   - Math
   stages:
   - alpha: '5.4'
+- id: gather_gather_add
+  description: Gather two projections, add them in order to the input.
+  for:
+  - None
+  labels:
+  - fused
+  kind:
+  - NeuralNetwork
+  stages:
+  - alpha: '5.5'
 - id: gather_gather_add_silu
   description: Gather two projections, add them in order to the input and apply SiLU.
   for:

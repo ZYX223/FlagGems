@@ -115,3 +115,28 @@ def test_index_add_():
         get_gbps=index_add_gbps,
     )
     bench.run()
+
+
+@pytest.mark.index_add_
+@pytest.mark.skipif(
+    flag_gems.vendor_name != "ascend", reason="Ascend grouped accumulation"
+)
+def test_index_add_grouped_():
+    from flag_gems.runtime.backend._ascend.ops.index_add import index_add_grouped_
+
+    def grouped_inputs(shape, dtype, device):
+        edges, width, run = shape
+        index = torch.arange(edges, device=device) // run
+        out = torch.zeros(
+            1, (edges + run - 1) // run, width, device=device, dtype=dtype
+        )
+        values = torch.randn(1, edges, width, device=device, dtype=dtype)
+        yield out, 1, index, values
+
+    base.GenericBenchmark(
+        op_name="index_add_grouped_",
+        torch_op=torch.Tensor.index_add_,
+        gems_op=index_add_grouped_,
+        input_fn=grouped_inputs,
+        dtypes=[torch.float32],
+    ).run()

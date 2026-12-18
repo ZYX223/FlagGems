@@ -294,3 +294,36 @@ def test_index_add_trusted_chunk(ordered):
         for _ in range(2):
             out = fn(x.to(values.device), 1, index, values, alpha=0.5)
             torch.testing.assert_close(out.cpu(), expected, atol=0, rtol=0)
+
+
+@pytest.mark.index_add_
+@pytest.mark.skipif(
+    flag_gems.vendor_name != "ascend", reason="Ascend grouped accumulation"
+)
+@pytest.mark.parametrize("width", [33, 512])
+def test_index_add_grouped_(width):
+    from flag_gems.runtime.backend._ascend.ops.index_add import index_add_grouped_
+
+    device = flag_gems.device
+    x = torch.randn(1, 5, width, device=device, requires_grad=True)
+    values = torch.randn(1, 22, width, device=device)[:, ::2].requires_grad_()
+    root = torch.arange(22, device=device) // 6
+    index = root[1::2]
+    for _ in range(2):
+        expected = x.index_add(1, index, values, alpha=0.5)
+        out = x.clone()
+        actual = index_add_grouped_(out, 1, index, values, alpha=0.5)
+        assert actual is out
+        torch.testing.assert_close(actual, expected)
+        grad = torch.randn_like(out)
+        for v, ref in zip(
+            torch.autograd.grad(actual, (x, values), grad),
+            torch.autograd.grad(expected, (x, values), grad),
+        ):
+            torch.testing.assert_close(v, ref)
+        root[1] = 4
+    root[1] = 5
+    out = x.detach().clone()
+    with pytest.raises(IndexError):
+        index_add_grouped_(out, 1, index, values)
+    torch.testing.assert_close(out, x)

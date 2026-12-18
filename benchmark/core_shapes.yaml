@@ -973,6 +973,17 @@ add_add_silu:
     - [2, 65532, 512]
   shape_desc: "Shape of each of the three inputs"
 
+gather_gather_add:
+  shapes:
+    - [1, 327660, 40962, 512]
+  shape_desc: "Batch, edges, nodes, features"
+
+index_add_grouped_:
+  shapes:
+    - [131072, 512, 8]
+    - [327660, 512, 8]
+  shape_desc: "Input rows, features, rows per repeated index"
+
 gather_gather_add_silu:
   shapes:
     - [2, 37, 19, 23, 513]

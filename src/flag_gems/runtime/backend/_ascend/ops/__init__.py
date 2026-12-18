@@ -55,6 +55,7 @@ from .flip import flip
 from .full import full
 from .full_like import full_like
 from .gather import gather, gather_backward
+from .gather_gather_add import gather_gather_add
 from .groupnorm import group_norm, group_norm_backward
 from .gru import gru, gru_data
 from .hadamard_transform import hadamard_transform
@@ -210,6 +211,7 @@ __all__ = [
     "full_like",
     "gather",
     "gather_backward",
+    "gather_gather_add",
     "group_norm",
     "group_norm_backward",
     "gru",

@@ -13,6 +13,9 @@
 # limitations under the License.
 
 import logging
+import weakref
+from collections import OrderedDict
+from typing import NamedTuple
 
 import torch
 import triton
@@ -471,3 +474,404 @@ def index_add_(inp, dim, index, src, alpha=1):
             inp.copy_(out_contig)
 
     return inp
+
+
+@libentry()
+@triton.jit
+def _run_heads(
+    Index,
+    Prefix,
+    Counts,
+    Bad,
+    E: tl.constexpr,
+    N: tl.constexpr,
+    IS: tl.constexpr,
+    ROW_LIMIT: tl.constexpr,
+    NB: tl.constexpr,
+    GRID: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    for block in range(tle.program_id(0), NB, GRID):
+        row = block.to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+        valid = row < E
+        if IS == 0:
+            key = tl.load(Index).to(tl.int64)
+            invalid = valid & ((key < 0) | (key >= N))
+            head = valid & ((row % ROW_LIMIT) == 0)
+        else:
+            key = tl.load(Index + row * IS, valid, other=0).to(tl.int64)
+            previous = tl.load(
+                Index + tl.maximum(row - 1, 0) * IS, valid & (row > 0), other=-1
+            ).to(tl.int64)
+            invalid = valid & ((key < 0) | (key >= N))
+            head = valid & (((row % ROW_LIMIT) == 0) | (key != previous))
+        prefix = tl.cumsum(head.to(tl.int32), 0)
+        tl.store(Prefix + row, prefix, valid)
+        tl.store(Counts + block, tl.sum(head.to(tl.int32), 0))
+        tl.store(Bad + block, tl.max(invalid.to(tl.int32), 0))
+
+
+@libentry()
+@triton.jit
+def _scan_int_blocks(
+    X,
+    Out,
+    Sums,
+    N: tl.constexpr,
+    NB: tl.constexpr,
+    GRID: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    for block in range(tle.program_id(0), NB, GRID):
+        offset = block.to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+        x = tl.load(X + offset, offset < N, other=0)
+        tl.store(Out + offset, tl.cumsum(x, 0), offset < N)
+        tl.store(Sums + block, tl.sum(x, 0))
+
+
+@libentry()
+@triton.jit
+def _add_scan_offsets(
+    Out,
+    BlockPrefix,
+    N: tl.constexpr,
+    NB: tl.constexpr,
+    GRID: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    for block in range(tle.program_id(0), NB, GRID):
+        offset = block.to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+        base = tl.load(BlockPrefix + tl.maximum(block - 1, 0), block > 0, other=0)
+        x = tl.load(Out + offset, offset < N, other=0)
+        tl.store(Out + offset, x + base, offset < N)
+
+
+@libentry()
+@triton.jit
+def _max_int_blocks(
+    X, Out, N: tl.constexpr, NB: tl.constexpr, GRID: tl.constexpr, BLOCK: tl.constexpr
+):
+    for block in range(tle.program_id(0), NB, GRID):
+        offset = block.to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+        x = tl.load(X + offset, offset < N, other=0)
+        tl.store(Out + block, tl.max(x, 0))
+
+
+@libentry()
+@triton.jit
+def _run_metadata(CountsPrefix, Bad, Meta, NB: tl.constexpr):
+    count = tl.load(CountsPrefix + NB - 1)
+    invalid = tl.load(Bad)
+    tl.store(Meta, count)
+    tl.store(Meta + 1, invalid)
+
+
+@libentry()
+@triton.jit
+def _write_run_starts(
+    Index,
+    Prefix,
+    BlockPrefix,
+    Starts,
+    E: tl.constexpr,
+    IS: tl.constexpr,
+    ROW_LIMIT: tl.constexpr,
+    NRUNS: tl.constexpr,
+    NB: tl.constexpr,
+    GRID: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    pid = tle.program_id(0)
+    for block in range(pid, NB, GRID):
+        row = block.to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+        valid = row < E
+        if IS == 0:
+            head = valid & ((row % ROW_LIMIT) == 0)
+        else:
+            key = tl.load(Index + row * IS, valid, other=0)
+            previous = tl.load(
+                Index + tl.maximum(row - 1, 0) * IS, valid & (row > 0), other=-1
+            )
+            head = valid & (((row % ROW_LIMIT) == 0) | (key != previous))
+        base = tl.load(BlockPrefix + tl.maximum(block - 1, 0), block > 0, other=0)
+        local = tl.load(Prefix + row, valid, other=0)
+        run = (base + local - 1).to(tl.int64)
+        tl.store(Starts + run, row, head & (run >= 0) & (run < NRUNS))
+    if pid == 0:
+        tl.store(Starts + NRUNS, E)
+
+
+@libentry()
+@triton.jit
+def _prepared_run_scatter(
+    Out,
+    Index,
+    Src,
+    Starts,
+    alpha,
+    B: tl.constexpr,
+    N: tl.constexpr,
+    E: tl.constexpr,
+    C: tl.constexpr,
+    NRUNS: tl.constexpr,
+    SB: tl.constexpr,
+    SE: tl.constexpr,
+    SC: tl.constexpr,
+    IS: tl.constexpr,
+    FC: tl.constexpr,
+    NB: tl.constexpr,
+    GRID: tl.constexpr,
+    BC: tl.constexpr,
+):
+    group = tle.program_id(0)
+    if group > 0:
+        for task in range(group - 1, NB, GRID):
+            run = (task // FC) % NRUNS
+            batch = (task // (FC * NRUNS)).to(tl.int64)
+            col = ((task % FC) * BC + tl.arange(0, BC)).to(tl.int64)
+            first = tl.load(Starts + run)
+            last = tl.load(Starts + run + 1)
+            key = tl.load(Index + first * IS).to(tl.int64)
+            total = tl.full((BC,), 0.0, tl.float32)
+            for row in range(first, last):
+                value = tl.load(
+                    Src + batch * SB + row * SE + col * SC, col < C, other=0.0
+                ).to(tl.float32)
+                total += value * alpha
+            # Every prepared run is nonempty and bounds-validated. The atomic
+            # mask depends only on feature width, never an index-derived flag.
+            tl.atomic_add(
+                Out + (batch * N + key) * C + col, total, col < C, sem="relaxed"
+            )
+
+
+@libentry()
+@triton.jit
+def _prepared_src_gradient(
+    Grad,
+    Index,
+    Out,
+    alpha,
+    B: tl.constexpr,
+    N: tl.constexpr,
+    E: tl.constexpr,
+    C: tl.constexpr,
+    GB: tl.constexpr,
+    GN: tl.constexpr,
+    GC: tl.constexpr,
+    IS: tl.constexpr,
+    FC: tl.constexpr,
+    NB: tl.constexpr,
+    GRID: tl.constexpr,
+    BC: tl.constexpr,
+):
+    for task in range(tle.program_id(0), NB, GRID):
+        flat_row = (task // FC).to(tl.int64)
+        row = flat_row % E
+        batch = flat_row // E
+        col = ((task % FC) * BC + tl.arange(0, BC)).to(tl.int64)
+        key = tl.load(Index + row * IS).to(tl.int64)
+        value = tl.load(Grad + batch * GB + key * GN + col * GC, col < C, other=0.0)
+        tl.store(Out + flat_row * C + col, value * alpha, col < C)
+
+
+# Cache run boundaries only. Keys distinguish slices, strides and in-place updates.
+_RUN_PLANS = OrderedDict()
+_RUN_PLAN_BYTES = 64 * 1024 * 1024
+_RUN_PLAN_COUNT = 64
+
+
+def _index_identity(index, upper, limit):
+    root = index
+    while root._base is not None:
+        root = root._base
+    try:
+        versions = (root._version, index._version)
+    except RuntimeError:
+        return root, None
+    storage = root.untyped_storage()
+    return root, (
+        id(root),
+        *versions,
+        storage.data_ptr(),
+        storage.nbytes(),
+        str(index.device),
+        index.dtype,
+        index.storage_offset(),
+        index.shape[0],
+        index.stride(0),
+        upper,
+        limit,
+    )
+
+
+def _scan_counts(value):
+    n = value.numel()
+    blocks = triton.cdiv(n, 1024)
+    grid = min(blocks, 4096)
+    out = torch.empty_like(value)
+    sums = torch.empty(blocks, dtype=torch.int32, device=value.device)
+    _scan_int_blocks[(grid,)](value, out, sums, n, blocks, grid, 1024)
+    if blocks > 1:
+        prefix = _scan_counts(sums)
+        _add_scan_offsets[(grid,)](out, prefix, n, blocks, grid, 1024)
+    return out
+
+
+class _RunPlan(NamedTuple):
+    root: weakref.ReferenceType
+    starts: torch.Tensor
+    count: int
+
+
+def _prepare_runs(index, upper, limit):
+    root, key = _index_identity(index, upper, limit)
+    if key is not None and key in _RUN_PLANS:
+        plan = _RUN_PLANS.pop(key)
+        if plan.root() is root:
+            _RUN_PLANS[key] = plan
+            return plan
+    e = index.numel()
+    if not 0 < e < 2**31:
+        raise ValueError(
+            "prepared runs require a nonempty index with fewer than 2^31 entries"
+        )
+    blocks = triton.cdiv(e, 1024)
+    grid = min(blocks, 4096)
+    local = torch.empty(e, dtype=torch.int32, device=index.device)
+    counts = torch.empty(blocks, dtype=torch.int32, device=index.device)
+    bad = torch.empty_like(counts)
+    _run_heads[(grid,)](
+        index, local, counts, bad, e, upper, index.stride(0), limit, blocks, grid, 1024
+    )
+    prefix = _scan_counts(counts)
+    while bad.numel() > 1:
+        n = bad.numel()
+        groups = triton.cdiv(n, 1024)
+        g = min(groups, 4096)
+        reduced = torch.empty(groups, dtype=torch.int32, device=index.device)
+        _max_int_blocks[(g,)](bad, reduced, n, groups, g, 1024)
+        bad = reduced
+    metadata = torch.empty(2, dtype=torch.int32, device=index.device)
+    _run_metadata[(1,)](prefix, bad, metadata, blocks)
+    count, invalid = metadata.cpu().tolist()
+    if invalid:
+        raise IndexError("scatter index out of range")
+    if not 1 <= count <= e:
+        raise RuntimeError("invalid prepared run count")
+    if _index_identity(index, upper, limit)[1] != key:
+        raise RuntimeError("index changed during preparation")
+    starts = torch.empty(count + 1, dtype=torch.int64, device=index.device)
+    _write_run_starts[(grid,)](
+        index,
+        local,
+        prefix,
+        starts,
+        e,
+        index.stride(0),
+        limit,
+        count,
+        blocks,
+        grid,
+        1024,
+    )
+    plan = _RunPlan(weakref.ref(root), starts, count)
+    if key is not None and not starts.is_inference():
+        _RUN_PLANS[key] = plan
+        while (
+            len(_RUN_PLANS) > _RUN_PLAN_COUNT
+            or sum(x.starts.numel() * 8 for x in _RUN_PLANS.values()) > _RUN_PLAN_BYTES
+        ):
+            _RUN_PLANS.popitem(last=False)
+    return plan
+
+
+class _PreparedIndexAdd(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, inp, index, src, alpha):
+        ctx.save_for_backward(index)
+        ctx.src_shape, ctx.alpha = tuple(src.shape), alpha
+        ctx.mark_dirty(inp)
+        with torch_device_fn.device(inp.device):
+            plan = _prepare_runs(index, inp.shape[1], 8)
+            fc = triton.cdiv(src.shape[-1], 512)
+            blocks = inp.shape[0] * plan.count * fc
+            grid = min(blocks, 4096)
+            _prepared_run_scatter[(grid + 1,)](
+                inp,
+                index,
+                src,
+                plan.starts,
+                alpha,
+                inp.shape[0],
+                inp.shape[1],
+                src.shape[1],
+                inp.shape[2],
+                plan.count,
+                *src.stride(),
+                index.stride(0),
+                fc,
+                blocks,
+                grid,
+                512,
+            )
+        return inp
+
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, gradient):
+        (index,) = ctx.saved_tensors
+        b, e, c = ctx.src_shape
+        result = torch.empty(
+            ctx.src_shape, dtype=gradient.dtype, device=gradient.device
+        )
+        with torch_device_fn.device(gradient.device):
+            fc = triton.cdiv(c, 512)
+            blocks = b * e * fc
+            grid = min(blocks, 4096)
+            _prepared_src_gradient[(grid,)](
+                gradient,
+                index,
+                result,
+                ctx.alpha,
+                b,
+                gradient.shape[1],
+                e,
+                c,
+                *gradient.stride(),
+                index.stride(0),
+                fc,
+                blocks,
+                grid,
+                512,
+            )
+        return gradient, None, result, None
+
+
+def index_add_grouped_(inp, dim, index, src, alpha=1):
+    """Accumulate adjacent runs along dim 1 for repeatedly used row indices."""
+    dim = _validate_index_add_args(inp, dim, index, src)
+    if (
+        dim != 1
+        or inp.ndim != 3
+        or index.ndim != 1
+        or not inp.is_contiguous()
+        or inp.dtype != torch.float32
+        or not src.numel()
+        or any(t.is_neg() for t in (inp, index, src))
+    ):
+        return index_add_(inp, dim, index, src, alpha=alpha)
+    if torch._C._is_alias_of(inp, src) or torch._C._is_alias_of(inp, index):
+        raise RuntimeError("index_add_ destination overlaps source or index")
+    if (
+        torch.is_grad_enabled()
+        and inp.requires_grad
+        and (
+            inp.is_leaf
+            or (inp._base is not None and inp._base.is_leaf and inp._base.requires_grad)
+        )
+    ):
+        raise RuntimeError(
+            "a leaf Variable that requires grad cannot be modified in-place"
+        )
+    return _PreparedIndexAdd.apply(inp, index, src, alpha)
