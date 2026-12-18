@@ -169,3 +169,15 @@ def test_pow_scalar(scalar, shape, dtype):
         res_out = torch.pow(inp1, inp2)
 
     utils.gems_assert_close(res_out, ref_out, dtype, equal_nan=True)
+
+
+@pytest.mark.pow_tensor_scalar
+@pytest.mark.skipif(flag_gems.vendor_name != "mthreads", reason="MUSA integer powers")
+@pytest.mark.parametrize("exponent", [1, 2])
+def test_mthreads_pow_small_integer(exponent):
+    x = torch.randn(4097, device=flag_gems.device, dtype=torch.float32)
+    expected = x.pow(exponent)
+    with flag_gems.use_gems(include=["pow_tensor_scalar"]):
+        actual = x.pow(exponent)
+    assert actual.data_ptr() != x.data_ptr()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)

@@ -14,7 +14,18 @@
 
 from torch_musa import current_device, get_device_capability
 
+from flag_gems.ops._foreach_binary import (
+    _foreach_add__Scalar,
+    _foreach_addcdiv__ScalarList,
+    _foreach_addcmul__Scalar,
+    _foreach_div__ScalarList,
+    _foreach_lerp__Scalar,
+    _foreach_mul__Scalar,
+)
+from flag_gems.ops._foreach_unary import _foreach_sqrt
+
 from ._conj import _conj
+from ._foreach_norm import _foreach_norm
 from .all import all, all_dim, all_dims
 from .amax import amax
 from .any import any, any_dim, any_dims
@@ -52,6 +63,7 @@ from .index_copy_ import index_copy, index_copy_
 from .index_put import _index_put_impl_, index_put, index_put_
 from .index_select import index_select
 from .isin import isin
+from .layernorm import layer_norm_backward
 from .linalg_cholesky import linalg_cholesky
 from .linear import linear
 from .log import log
@@ -77,6 +89,7 @@ from .ones import ones
 from .ones_like import ones_like
 from .pad import constant_pad_nd, pad
 from .permute_copy import permute_copy
+from .pow import pow_tensor_scalar
 from .prod import prod, prod_dim
 from .rand import rand
 from .rand_like import rand_like
@@ -93,8 +106,8 @@ from .repeat_interleave import (
 )
 from .resolve_conj import resolve_conj
 from .round_ import round_
-from .softplus_backward import softplus_backward
 from .silu import silu, silu_backward
+from .softplus_backward import softplus_backward
 from .sort import sort, sort_stable
 from .special_gammainc import special_gammainc
 from .tile import tile
@@ -104,6 +117,17 @@ from .upsample_linear1d_backward import upsample_linear1d_backward
 from .w8a8_block_fp8_matmul import w8a8_block_fp8_matmul
 from .zeros import zero_, zeros
 from .zeros_like import zeros_like
+
+EXTRA_OP_CONFIG = (
+    ("_foreach_add_.Scalar", _foreach_add__Scalar),
+    ("_foreach_addcdiv_.ScalarList", _foreach_addcdiv__ScalarList),
+    ("_foreach_addcmul_.Scalar", _foreach_addcmul__Scalar),
+    ("_foreach_div_.ScalarList", _foreach_div__ScalarList),
+    ("_foreach_lerp_.Scalar", _foreach_lerp__Scalar),
+    ("_foreach_mul_.Scalar", _foreach_mul__Scalar),
+    ("_foreach_norm.Scalar", _foreach_norm),
+    ("_foreach_sqrt", _foreach_sqrt),
+)
 
 __all__ = [
     "_conj",
@@ -157,6 +181,7 @@ __all__ = [
     "index_put_",
     "index_select",
     "isin",
+    "layer_norm_backward",
     "linalg_cholesky",
     "linear",
     "log",
@@ -191,6 +216,7 @@ __all__ = [
     "ones_like",
     "pad",
     "permute_copy",
+    "pow_tensor_scalar",
     "prod",
     "prod_dim",
     "rand",
@@ -206,9 +232,9 @@ __all__ = [
     "repeat_interleave_tensor",
     "resolve_conj",
     "round_",
-    "softplus_backward",
     "silu",
     "silu_backward",
+    "softplus_backward",
     "sort",
     "sort_stable",
     "special_gammainc",
@@ -248,3 +274,5 @@ if get_device_capability(current_device())[0] >= 3:
             "tanh",
         ]
     )
+
+__all__.extend(fn.__name__ for _, fn in EXTRA_OP_CONFIG)

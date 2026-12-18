@@ -5430,6 +5430,18 @@ ops:
   - PointWise
   stages:
   - alpha: '5.4'
+- id: foreach_norm_scalar
+  description: per-tensor vector norm for each tensor in a list, against a single
+    scalar.
+  for:
+  - _foreach_norm.Scalar
+  labels:
+  - aten
+  - KernelGen
+  kind:
+  - Reduction
+  stages:
+  - alpha: '5.4'
 - id: foreach_sqrt
   description: Apply square root to each tensor in a list.
   for:

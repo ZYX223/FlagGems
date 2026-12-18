@@ -25,8 +25,11 @@ import flag_gems
 @pytest.mark.foreach_lerp_scalar_
 @pytest.mark.foreach_mul_scalar_
 @pytest.mark.foreach_sqrt
-@pytest.mark.skipif(flag_gems.vendor_name != "hygon", reason="Hygon Foreach dispatch")
-def test_hygon_foreach_optimizer_ops():
+@pytest.mark.skipif(
+    flag_gems.vendor_name not in ("hygon", "mthreads"),
+    reason="Backend Foreach dispatch",
+)
+def test_foreach_optimizer_ops():
     schemas = (
         "_foreach_add_.Scalar",
         "_foreach_addcdiv_.ScalarList",
@@ -57,3 +60,20 @@ def test_hygon_foreach_optimizer_ops():
         assert set(flag_gems.all_registered_keys()) == set(schemas)
         actual = update()
     torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.foreach_norm_scalar
+@pytest.mark.skipif(flag_gems.vendor_name != "mthreads", reason="MUSA norm dispatch")
+@pytest.mark.parametrize("order", [1, 2])
+def test_foreach_norm(order):
+    # Exercise a full group, the tail and a non-contiguous input.
+    values = [torch.randn(512, device=flag_gems.device) for _ in range(17)]
+    values += [
+        torch.randn(83, device=flag_gems.device)[::2],
+        torch.randn(65537, device=flag_gems.device),
+    ]
+    expected = torch._foreach_norm(values, order)
+    with flag_gems.use_gems(include=["_foreach_norm"]):
+        assert "_foreach_norm.Scalar" in flag_gems.all_registered_keys()
+        actual = torch._foreach_norm(values, order)
+    torch.testing.assert_close(actual, expected, atol=1e-4, rtol=1e-5)

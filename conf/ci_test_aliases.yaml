@@ -52,13 +52,14 @@ searchsorted_scalar: test_searchsorted
 # Operators tested in combined files or with different naming
 batch_norm_backward: test_batch_norm
 batch_norm_impl_index: test_batch_norm
-foreach_add_scalar_: test_hygon_foreach
-foreach_addcdiv_scalar_list_: test_hygon_foreach
-foreach_addcmul_scalar_: test_hygon_foreach
-foreach_div_scalar_list_: test_hygon_foreach
-foreach_lerp_scalar_: test_hygon_foreach
-foreach_mul_scalar_: test_hygon_foreach
-foreach_sqrt: test_hygon_foreach
+foreach_add_scalar_: test_foreach_optimizer
+foreach_addcdiv_scalar_list_: test_foreach_optimizer
+foreach_addcmul_scalar_: test_foreach_optimizer
+foreach_div_scalar_list_: test_foreach_optimizer
+foreach_lerp_scalar_: test_foreach_optimizer
+foreach_mul_scalar_: test_foreach_optimizer
+foreach_norm_scalar: test_foreach_optimizer
+foreach_sqrt: test_foreach_optimizer
 segment_reduce_backward: test_segment_reduce
 segment_reduce_backward_out: test_segment_reduce
 upsample_bicubic2d_aa_backward: test_upsample_bicubic2d_aa

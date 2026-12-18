@@ -70,3 +70,14 @@ def test_zero_out(shape, dtype):
         act_out = torch.ops.aten.zero.out(act_x, out=act_x)
 
     utils.gems_assert_close(act_out, ref_out, dtype)
+
+
+@pytest.mark.zero_
+@pytest.mark.skipif(flag_gems.vendor_name != "mthreads", reason="MUSA strided zero")
+def test_mthreads_zero_strided():
+    x = torch.ones(257, 5, device=flag_gems.device)
+    expected = x.clone()
+    expected[:, ::2].zero_()
+    with flag_gems.use_gems(include=["zero_"]):
+        x[:, ::2].zero_()
+    torch.testing.assert_close(x, expected, rtol=0, atol=0)
