@@ -1652,6 +1652,7 @@ def test_benchmark_success_count_tracks_finite_uncached_benchmarks(monkeypatch):
     a GPU kernel. It also verifies that both cache-isolated modes never read or
     write the shape-to-best-config cache.
     """
+    monkeypatch.delenv("FLAGGEMS_RETAIN_BENCHMARK_CONTEXT", raising=False)
     configs = [
         triton.Config({"BLOCK": 8}),
         triton.Config({"BLOCK": 16}),
@@ -1856,6 +1857,13 @@ def test_benchmark_success_count_tracks_finite_uncached_benchmarks(monkeypatch):
     assert tuner._last_benchmark_args == (32,)
     assert tuner._last_benchmark_meta == {}
     assert tuner._run_mode is LibTunerRunMode.NORMAL
+
+    # Opting out must also drop arguments retained by an earlier invocation.
+    with monkeypatch.context() as ctx:
+        ctx.setenv("FLAGGEMS_RETAIN_BENCHMARK_CONTEXT", "0")
+        LibTuner.run(tuner, 32)
+        assert tuner._last_benchmark_args is None
+        assert tuner._last_benchmark_meta is None
 
     # Cost Model mode enters policy even with one declared config: the actual
     # runtime candidate space is resolved by policy and may contain more configs.

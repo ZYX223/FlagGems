@@ -1127,6 +1127,7 @@ class ModuleGenerator:
         """
         import ast
         import inspect
+        from importlib.util import resolve_name
 
         py_fn = getattr(scalar_fn, "fn", scalar_fn)
         module_name = getattr(py_fn, "__module__", None)
@@ -1161,11 +1162,14 @@ class ModuleGenerator:
         }
         extra_imports = {}
         for node in ast.iter_child_nodes(tree):
-            if isinstance(node, ast.ImportFrom) and node.module:
-                if node.module in ALREADY_IMPORTED:
+            if isinstance(node, ast.ImportFrom):
+                # The generated module lives outside the scalar function's package.
+                name = "." * node.level + (node.module or "")
+                module = resolve_name(name, mod.__package__)
+                if module in ALREADY_IMPORTED:
                     continue
                 names = {alias.name for alias in node.names}
-                extra_imports.setdefault(node.module, set()).update(names)
+                extra_imports.setdefault(module, set()).update(names)
 
         # Collect local @triton.jit functions (without @pointwise_dynamic)
         def _has_decorator(func_node, name):

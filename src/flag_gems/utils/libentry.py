@@ -964,6 +964,10 @@ class LibTuner(triton.runtime.Autotuner):
     def run(self, *args, **kwargs):
         """Select and launch a config under the current scoped run mode.
 
+        Set ``FLAGGEMS_RETAIN_BENCHMARK_CONTEXT=0`` to release references to
+        inputs after dispatch. In that case, pass ``args`` and ``meta`` explicitly
+        to :meth:`benchmark_config`.
+
         Normal execution queries and updates the persistent shape-to-best-config
         :class:`ConfigCache`. :meth:`use_run_mode` can instead force the active
         policy without touching ConfigCache, or force exhaustive default-policy
@@ -997,8 +1001,9 @@ class LibTuner(triton.runtime.Autotuner):
         exhaustive_collection = run_mode is LibTunerRunMode.EXHAUSTIVE_COLLECTION
         if hasattr(self, "seen_tuned_metas"):
             self.seen_tuned_metas = {}  # flagtree aabs: deduplicate tuned meta
-        self._last_benchmark_args = tuple(args)
-        self._last_benchmark_meta = dict(kwargs)
+        retain_context = os.getenv("FLAGGEMS_RETAIN_BENCHMARK_CONTEXT", "1") != "0"
+        self._last_benchmark_args = tuple(args) if retain_context else None
+        self._last_benchmark_meta = dict(kwargs) if retain_context else None
         # `arg_names` corresponds to the arguments of the `JITFunction`'s signature,
         # so please make sure the orders of `arg_names` and `args` match.
         self.nargs = dict(zip(self.arg_names, args))

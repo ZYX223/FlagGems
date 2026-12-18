@@ -14,6 +14,8 @@
 
 import concurrent.futures
 import multiprocessing
+import sys
+from types import ModuleType
 
 import pytest
 import torch
@@ -47,6 +49,32 @@ triton_version_less_than3 = int(triton.__version__[0]) < 3
 
 if flag_gems.vendor_name == "kunlunxin":
     pytestmark = pytest.mark.skip("Issue #2836: not working")
+
+
+def test_generated_imports_resolve_against_scalar_package(tmp_path, monkeypatch):
+    from flag_gems.utils.pointwise_dynamic import ModuleGenerator
+
+    source = tmp_path / "silu.py"
+    source.write_text(
+        "from .gemm_common import round_tf32_rne\n"
+        "from .. import helper\n"
+        "from external import op\n"
+    )
+    mod = ModuleType("backend.ops.silu")
+    mod.__file__ = str(source)
+    mod.__package__ = "backend.ops"
+    monkeypatch.setitem(sys.modules, mod.__name__, mod)
+
+    def scalar():
+        pass
+
+    scalar.__module__ = mod.__name__
+    imports, _ = ModuleGenerator._collect_jit_deps(scalar)
+    assert imports == {
+        "backend.ops.gemm_common": {"round_tf32_rne"},
+        "backend": {"helper"},
+        "external": {"op"},
+    }
 
 
 def test_function_schema_with_non_tensor_input():
